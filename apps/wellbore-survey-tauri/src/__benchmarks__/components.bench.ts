@@ -15,6 +15,8 @@ function makeComputedRows(n: number): ComputedRow[] {
     timestamp: "t",
     holeDepthM: 100,
     bitDepthM: 100,
+    gammaMd: null,
+    bhaId: null,
     ropMPerHr: null,
     rpm: null,
     torque: null,
