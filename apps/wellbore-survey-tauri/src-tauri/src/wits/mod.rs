@@ -1,3 +1,5 @@
+mod line;
+
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::{
@@ -6,6 +8,8 @@ use tokio::{
     sync::oneshot,
     time::{sleep, Duration},
 };
+
+pub use line::{parse_wits_line, ParsedWitsLine};
 
 #[derive(Serialize, Clone)]
 struct WitsRecord {
@@ -20,13 +24,9 @@ struct WitsFrameEvent {
 }
 
 fn parse_line(line: &str) -> Option<WitsRecord> {
-    let trimmed = line.trim_matches(&['\r', '\n'][..]).trim();
-    if trimmed.is_empty() || trimmed == "&&" || trimmed == "!!" || trimmed.len() < 5 {
-        return None;
-    }
-    Some(WitsRecord {
-        record_id: trimmed[0..4].to_string(),
-        value: trimmed[4..].to_string(),
+    line::parse_wits_line(line).map(|p| WitsRecord {
+        record_id: p.record_id,
+        value: p.value,
     })
 }
 

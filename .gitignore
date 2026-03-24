@@ -44,5 +44,8 @@ dump.sql
 .service-logs/
 *.exe
 
+# Rust (cargo)
+target/
+
 # Local large data file
 MR127L - 30s PasonData.csv

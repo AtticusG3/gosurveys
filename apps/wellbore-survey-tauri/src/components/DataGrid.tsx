@@ -1,12 +1,10 @@
 import { useMemo, useState } from "react";
 import type { ComputedRow } from "../data/types";
+import { filterAndSortGridRows, type GridColumn, type GridSortKey } from "./dataGridModel";
 
-type SortKey = keyof ComputedRow;
+export type { GridColumn } from "./dataGridModel";
 
-export interface GridColumn {
-  key: SortKey;
-  label: string;
-}
+type SortKey = GridSortKey;
 
 interface Props {
   title: string;
@@ -35,26 +33,10 @@ export function DataGrid({ title, rows, columns }: Props): JSX.Element {
   const [desc, setDesc] = useState(false);
   const [filter, setFilter] = useState("");
 
-  const filtered = useMemo(() => {
-    const target = filter
-      ? rows.filter((r) => {
-          const lower = filter.toLowerCase();
-          return columns.some((col) => {
-            const v = r[col.key];
-            return v !== null && v !== undefined && String(v).toLowerCase().includes(lower);
-          });
-        })
-      : rows;
-    const sorted = [...target].sort((a, b) => {
-      const av = a[sortKey];
-      const bv = b[sortKey];
-      if (av === bv) return 0;
-      if (av === null) return 1;
-      if (bv === null) return -1;
-      return String(av).localeCompare(String(bv), undefined, { numeric: true });
-    });
-    return desc ? sorted.reverse() : sorted;
-  }, [rows, filter, sortKey, desc, columns]);
+  const filtered = useMemo(
+    () => filterAndSortGridRows(rows, columns, filter, sortKey, desc),
+    [rows, filter, sortKey, desc, columns]
+  );
 
   return (
     <section className="panel">
