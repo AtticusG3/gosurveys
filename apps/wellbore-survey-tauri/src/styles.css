@@ -318,6 +318,26 @@ textarea {
   margin-bottom: 8px;
 }
 
+.scale-mode-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.scale-mode-label {
+  font-size: 12px;
+  color: #9fb2d3;
+  margin-right: 2px;
+}
+
+.scale-mode-group .tab {
+  padding: 6px 10px;
+  border-bottom: 1px solid #2d3a52;
+  border-radius: 6px;
+  margin-bottom: 0;
+}
+
 .replay-slider {
   width: 100%;
   max-width: 100%;

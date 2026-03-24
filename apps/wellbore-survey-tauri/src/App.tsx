@@ -89,6 +89,7 @@ const PROJECTION_COLUMNS: GridColumn[] = [
   { key: "projFrameUsed", label: "Frame Used" },
   { key: "projToolfaceUsedDeg", label: "TF Used (deg)" },
   { key: "projDlsDegPer30m", label: "Proj DLS (deg/30m)" },
+  { key: "projIncOffsetDeg", label: "Inc Offset (deg)" },
   { key: "deltaTvdWellboreM", label: "dTVD vs WB (m)" },
   { key: "deltaNsWellboreM", label: "dNS vs WB (m)" },
   { key: "deltaEwWellboreM", label: "dEW vs WB (m)" },

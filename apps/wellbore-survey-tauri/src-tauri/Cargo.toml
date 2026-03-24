@@ -1,6 +1,6 @@
 [package]
 name = "wellbore-survey-tauri"
-version = "0.2.0"
+version = "0.3.0"
 description = "GoSurveys - standalone wellbore survey desktop app"
 authors = ["dev"]
 edition = "2021"

@@ -15,6 +15,18 @@ const COURSE_LENGTH_M = 30;
 
 export type ToolfaceFrame = "GTF" | "MTF";
 export type SteeringMode = "SLIDE" | "ROTATE" | "MIXED";
+export type Quadrant = "Q1" | "Q2" | "Q3" | "Q4";
+
+export interface SurveyPoint {
+  md: number;
+  incDeg: number;
+  aziDeg: number;
+  nearBitIncDeg: number | null;
+  toolfaceDeg: number | null;
+  rigState: string;
+  rigSubState?: string | null;
+  isProjection?: boolean;
+}
 
 /** Match survey.RPMBlendWeight: weight toward rotate in [0,1]. */
 export function rpmBlendWeight(rpm: number, rotateBelowRpm: number, rotateAboveRpm: number): number {
@@ -44,6 +56,108 @@ function lerpWrappedAngle(a: number, b: number, w: number): number {
   while (d > Math.PI) d -= twoPi;
   while (d <= -Math.PI) d += twoPi;
   return normalize0To2Pi(a + d * w);
+}
+
+function normalizeDeg360(a: number): number {
+  let x = a % 360;
+  if (x < 0) x += 360;
+  return x;
+}
+
+export function getToolfaceQuadrant(tfDeg: number): Quadrant {
+  const tf = normalizeDeg360(tfDeg);
+  if (tf >= 315 || tf < 45) return "Q1";
+  if (tf < 135) return "Q2";
+  if (tf < 225) return "Q3";
+  return "Q4";
+}
+
+function isSlidingState(point: SurveyPoint): boolean {
+  if (point.rigState === "SLIDING") return true;
+  if (point.rigSubState === "SLIDE_DRILLING") return true;
+  return false;
+}
+
+/**
+ * Compute a dynamic near-bit inclination correction from historical sliding response.
+ * Positive offset increases projected build tendency; negative offset reduces it.
+ */
+export function computeNearBitIncOffset(
+  currentToolfaceDeg: number,
+  referenceMd: number,
+  surveyHistory: SurveyPoint[]
+): number {
+  const minSamples = 3;
+  const fallbackWindowM = 300;
+  if (!Number.isFinite(currentToolfaceDeg) || !Number.isFinite(referenceMd)) return 0;
+  if (surveyHistory.length < 2) return 0;
+
+  const quadrant = getToolfaceQuadrant(currentToolfaceDeg);
+  const sorted = [...surveyHistory]
+    .filter((p) => Number.isFinite(p.md) && Number.isFinite(p.incDeg) && Number.isFinite(p.aziDeg))
+    .sort((a, b) => a.md - b.md);
+  const strictOffsets: Array<{ md: number; offsetDeg: number }> = [];
+  const fallbackOffsets: Array<{ md: number; offsetDeg: number }> = [];
+
+  for (let i = 0; i < sorted.length - 1; i += 1) {
+    const start = sorted[i];
+    const end = sorted[i + 1];
+    if (start.isProjection || end.isProjection) continue;
+    if (!isSlidingState(start)) continue;
+    if (!(end.md > start.md)) continue;
+    if (start.nearBitIncDeg === null || start.toolfaceDeg === null) continue;
+    if (!Number.isFinite(start.nearBitIncDeg) || !Number.isFinite(start.toolfaceDeg)) continue;
+
+    const dls = impliedDlsDegPer30mBetweenStations(
+      { md: start.md, incDeg: start.incDeg, aziDeg: start.aziDeg },
+      { md: end.md, incDeg: end.incDeg, aziDeg: end.aziDeg }
+    );
+    const beta = doglegAngleFromSeverity(end.md - start.md, dls, true);
+    const predicted = slidingIncAziAfterDogleg(
+      degToRad(start.nearBitIncDeg),
+      degToRad(start.aziDeg),
+      beta,
+      normalizeGravityToolfaceRad(degToRad(start.toolfaceDeg))
+    );
+    const actualIncChange = end.incDeg - start.incDeg;
+    const predictedIncChange = radToDeg(predicted.inc) - start.incDeg;
+    const sample = { md: start.md, offsetDeg: actualIncChange - predictedIncChange };
+    if (getToolfaceQuadrant(start.toolfaceDeg) === quadrant) {
+      strictOffsets.push(sample);
+    }
+    if (start.md >= referenceMd - fallbackWindowM && start.md <= referenceMd) {
+      fallbackOffsets.push(sample);
+    }
+  }
+
+  const resolveOffset = (samples: Array<{ md: number; offsetDeg: number }>): number | null => {
+    if (samples.length < minSamples) return null;
+    const mean = samples.reduce((acc, s) => acc + s.offsetDeg, 0) / samples.length;
+    const variance = samples.reduce((acc, s) => acc + (s.offsetDeg - mean) ** 2, 0) / samples.length;
+    const sigma = Math.sqrt(Math.max(0, variance));
+    const filtered =
+      sigma > 1e-9
+        ? samples.filter((s) => Math.abs(s.offsetDeg - mean) <= 2 * sigma)
+        : samples;
+    if (filtered.length < minSamples) return null;
+    const weighted = filtered.reduce(
+      (acc, s) => {
+        const distance = Math.abs(referenceMd - s.md);
+        const w = 1 / (1 + distance / 90);
+        return { sum: acc.sum + s.offsetDeg * w, weight: acc.weight + w };
+      },
+      { sum: 0, weight: 0 }
+    );
+    if (weighted.weight <= 0) return null;
+    return weighted.sum / weighted.weight;
+  };
+
+  const strict = resolveOffset(strictOffsets);
+  const fallback = resolveOffset(fallbackOffsets);
+  const offset = strict ?? fallback;
+  if (offset === null) return 0;
+
+  return Math.max(-5, Math.min(5, offset));
 }
 
 /** survey.DoglegAngleFromSeverity */

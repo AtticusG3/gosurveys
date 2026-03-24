@@ -269,6 +269,8 @@ export interface ComputedRow extends RawRow {
   projToolfaceUsedDeg?: number | null;
   /** Projection diagnostics: local projection DLS over near-bit interval (deg/30m). */
   projDlsDegPer30m?: number | null;
+  /** Projection diagnostics: dynamic near-bit inclination offset applied (deg). */
+  projIncOffsetDeg?: number | null;
   /** Projection diagnostics: delta to tangent wellbore reference path at bit MD. */
   deltaTvdWellboreM?: number | null;
   deltaNsWellboreM?: number | null;

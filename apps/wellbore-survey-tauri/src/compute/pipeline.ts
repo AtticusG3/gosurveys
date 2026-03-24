@@ -10,11 +10,13 @@ import {
 } from "./bhaSurvey";
 import { computeMwdBatch, recalcChainFromAnchor } from "./bridgeClient";
 import {
+  computeNearBitIncOffset,
   impliedDlsDegPer30mBetweenStations,
   normalizeToolfaceDeg,
   projectNearBitToBit,
   resolveSlideDlsForNearBitProjection,
-  solveIntermediateStationAtMd
+  solveIntermediateStationAtMd,
+  type SurveyPoint
 } from "./deadReckoning";
 import { degToRad, radToDeg, NANOTESLA_PER_GAUSS } from "./units";
 import { doglegAngleRad, projectTangentFromSurvey } from "./minimumCurvature";
@@ -95,6 +97,33 @@ interface InclinationFrameHysteresis {
 interface NearBitSample {
   incDeg: number;
   sensorMd: number;
+}
+
+function collectSurveyHistoryForOffset(
+  rows: ComputedRow[],
+  solvedByRow: Map<number, SolvedSurvey>,
+  uptoRowExclusive: number,
+  sidetrackId: number
+): SurveyPoint[] {
+  const history: SurveyPoint[] = [];
+  for (let idx = 0; idx < uptoRowExclusive; idx += 1) {
+    const row = rows[idx];
+    if (row.sidetrackId !== sidetrackId) continue;
+    if (!row.surveyAccepted || row.isProjection) continue;
+    const solved = solvedByRow.get(idx);
+    if (!solved) continue;
+    history.push({
+      md: solved.md,
+      incDeg: solved.incDeg,
+      aziDeg: solved.aziDeg,
+      nearBitIncDeg: row.nearBitIncDeg,
+      toolfaceDeg: row.toolfaceDeg,
+      rigState: row.rigState,
+      rigSubState: row.rigSubState,
+      isProjection: false
+    });
+  }
+  return history;
 }
 
 interface RigStateDecision {
@@ -1030,6 +1059,9 @@ async function computeSurveysFromPreparedRows(
         sensorMd >= base.md;
 
       if (nearBitEligible) {
+        const historicalSurveyPoints = collectSurveyHistoryForOffset(out, solvedByRow, i, out[i].sidetrackId);
+        const nearBitIncOffsetDeg = computeNearBitIncOffset(out[i].toolfaceDeg!, sensorMd!, historicalSurveyPoints);
+        const adjustedNearBitIncDeg = out[i].nearBitIncDeg! + nearBitIncOffsetDeg;
         const sensorStation = solveIntermediateStationAtMd(
           base,
           sensorMd,
@@ -1038,7 +1070,7 @@ async function computeSurveysFromPreparedRows(
         const dlsSlide = resolveSlideDlsForNearBitProjection(
           sensorStation,
           bitMd!,
-          out[i].nearBitIncDeg!,
+          adjustedNearBitIncDeg,
           rollingSlideDlsBySidetrack.get(out[i].sidetrackId) ?? settings.nearBitProjection.defaultSlideDlsDegPer30m
         );
         const prevSurveyIncDeg = lastSolvedBySidetrack.get(out[i].sidetrackId)?.incDeg ?? base.incDeg;
@@ -1051,7 +1083,7 @@ async function computeSurveysFromPreparedRows(
         const rotary = rollingRotaryBySidetrack.get(out[i].sidetrackId);
         const normalizedTfDeg = normalizeToolfaceDeg(out[i].toolfaceDeg!, toolfaceFrame);
         const p = projectNearBitToBit(sensorStation, bitMd!, settings.vsaDeg, {
-          nearBitIncDeg: out[i].nearBitIncDeg!,
+          nearBitIncDeg: adjustedNearBitIncDeg,
           toolfaceDeg: out[i].toolfaceDeg!,
           rpm: out[i].rpm,
           dlsSlideDegPer30m: dlsSlide,
@@ -1071,6 +1103,7 @@ async function computeSurveysFromPreparedRows(
         out[i].aziComputedDeg = p.aziDeg;
         out[i].projFrameUsed = toolfaceFrame;
         out[i].projToolfaceUsedDeg = normalizedTfDeg;
+        out[i].projIncOffsetDeg = nearBitIncOffsetDeg;
         const beta = doglegAngleRad(
           degToRad(sensorStation.incDeg),
           degToRad(sensorStation.aziDeg),
@@ -1161,6 +1194,7 @@ function buildPreparedRows(settings: AppSettings, rows: RawRow[], bitLeadM: numb
     projFrameUsed: null,
     projToolfaceUsedDeg: null,
     projDlsDegPer30m: null,
+    projIncOffsetDeg: null,
     deltaTvdWellboreM: null,
     deltaNsWellboreM: null,
     deltaEwWellboreM: null,
