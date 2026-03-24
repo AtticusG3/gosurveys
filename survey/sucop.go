@@ -5,7 +5,7 @@ import "math"
 const sucopNIter = 5
 const sucopNBz = 21
 
-// DipAngleBetweenVectorsRad is asin((g·b)/(|g||b|)) used in Suslik QC (not inclination).
+// DipAngleBetweenVectorsRad is asin((g·b)/(|g||b|)) used in legacy QC (not inclination).
 func DipAngleBetweenVectorsRad(gx, gy, gz, bx, by, bz float64) float64 {
 	gt := math.Hypot(gx, math.Hypot(gy, gz))
 	bt := math.Hypot(bx, math.Hypot(by, bz))
@@ -17,7 +17,7 @@ func DipAngleBetweenVectorsRad(gx, gy, gz, bx, by, bz float64) float64 {
 	return math.Asin(d)
 }
 
-// ObjectiveE is Suslik norme for axial Bz search (scaled b units).
+// ObjectiveE is the legacy norm for axial Bz search (scaled b units).
 func ObjectiveE(gx, gy, gz, bx, by, bz, btotal, dipangle float64) float64 {
 	gt := math.Hypot(gx, math.Hypot(gy, gz))
 	bt := math.Hypot(bx, math.Hypot(by, bz))
@@ -28,7 +28,7 @@ func ObjectiveE(gx, gy, gz, bx, by, bz, btotal, dipangle float64) float64 {
 	return bt*bt + btotal*btotal - 2*bt*btotal*math.Cos(dip-dipangle)
 }
 
-// AxialBzCorrection returns bzcorr from measured bx,by,bz and gravity, matching Suslik axial() disambiguation.
+// AxialBzCorrection returns bzcorr from measured bx,by,bz and gravity, matching legacy axial() disambiguation.
 func AxialBzCorrection(gx, gy, gz, bx, by, bz, btotal, dipangle float64) float64 {
 	bint := 100.0
 	bzstart := bz
@@ -78,7 +78,7 @@ func AxialBzCorrection(gx, gy, gz, bx, by, bz, btotal, dipangle float64) float64
 	azil := MagneticAzimuthRawRad(bx, by, bzlmin, tlf, inc)
 	azir := MagneticAzimuthRawRad(bx, by, bzrmin, tlf, inc)
 
-	// Suslik uses linear abs difference, not circular (documented behavior).
+	// Legacy logic uses linear abs difference, not circular (documented behavior).
 	if math.Abs(aziraw-azil) <= math.Abs(aziraw-azir) {
 		return bzlmin
 	}

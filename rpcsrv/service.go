@@ -1,7 +1,9 @@
 package rpcsrv
 
 import (
-	"github.com/cyberloop/suslik/gorpc/survey"
+	"math"
+
+	"github.com/kevynwatkins/gosurveys/survey"
 )
 
 // Service exposes survey calculations over net/rpc (register with rpc.RegisterName).
@@ -26,11 +28,11 @@ func (s *Service) MinimumCurvature(args *MinimumCurvatureArgs, reply *MinimumCur
 
 // PlanMissArgs uses NS/EW/TVD deltas at common MD.
 type PlanMissArgs struct {
-	DNS, DEW       float64
-	SurveyTVD      float64
-	PlanTVD        float64
-	VSA            float64
-	LegacySuslikVD bool
+	DNS, DEW     float64
+	SurveyTVD    float64
+	PlanTVD      float64
+	VSA          float64
+	LegacyPlanVD bool
 }
 
 // PlanMissReply carries miss scalars.
@@ -40,7 +42,7 @@ type PlanMissReply struct {
 
 // PlanMiss computes HD/VD miss in a vertical section.
 func (s *Service) PlanMiss(args *PlanMissArgs, reply *PlanMissReply) error {
-	pm := survey.PlanMissVerticalSection(args.DNS, args.DEW, args.SurveyTVD, args.PlanTVD, args.VSA, args.LegacySuslikVD)
+	pm := survey.PlanMissVerticalSection(args.DNS, args.DEW, args.SurveyTVD, args.PlanTVD, args.VSA, args.LegacyPlanVD)
 	reply.HD = pm.HD
 	reply.VD = pm.VD
 	reply.Distance = pm.Distance
@@ -50,9 +52,9 @@ func (s *Service) PlanMiss(args *PlanMissArgs, reply *PlanMissReply) error {
 
 // DoglegToolfaceArgs has prev/next attitudes in radians.
 type DoglegToolfaceArgs struct {
-	PrevInc, PrevAzi float64
-	NextInc, NextAzi float64
-	UseLegacySuslik  bool
+	PrevInc, PrevAzi  float64
+	NextInc, NextAzi  float64
+	UseLegacyToolface bool
 }
 
 // DoglegToolfaceReply returns toolface radians [0,2pi).
@@ -60,17 +62,17 @@ type DoglegToolfaceReply struct {
 	ToolfaceRad float64
 }
 
-// DoglegToolface returns dogleg toolface (industry upper-station form unless UseLegacySuslik).
+// DoglegToolface returns dogleg toolface (industry upper-station form unless UseLegacyToolface).
 func (s *Service) DoglegToolface(args *DoglegToolfaceArgs, reply *DoglegToolfaceReply) error {
-	if args.UseLegacySuslik {
-		reply.ToolfaceRad = survey.DoglegToolfaceLegacySuslik(args.PrevInc, args.PrevAzi, args.NextInc, args.NextAzi)
+	if args.UseLegacyToolface {
+		reply.ToolfaceRad = survey.DoglegToolfaceLegacy(args.PrevInc, args.PrevAzi, args.NextInc, args.NextAzi)
 	} else {
 		reply.ToolfaceRad = survey.DoglegToolfaceRad(args.PrevInc, args.PrevAzi, args.NextInc, args.NextAzi)
 	}
 	return nil
 }
 
-// MWDArgs carries vector components (same units as Suslik after scaling).
+// MWDArgs carries vector components (same units as the legacy pipeline after scaling).
 type MWDArgs struct {
 	Gx, Gy, Gz float64
 	Bx, By, Bz float64
@@ -79,30 +81,179 @@ type MWDArgs struct {
 	Decl, Gridconv   float64
 	Lat, Lon         float64
 	ApplyAxial       bool
+	Gate             SucopGateSettings
 }
 
 // MWDReply has solved angles in radians.
 type MWDReply struct {
 	Toolface, Inc, AziRaw, AziCorrected float64
 	BzCorr                              float64
+	BzCorrApplied                       bool
+	Gate                                SucopGateDiagnostics
+}
+
+type SucopGateSettings struct {
+	Mode string
+
+	EnableObservability  float64
+	DisableObservability float64
+
+	UseMinPredictedAxialField bool
+	MinPredictedAxialField    float64
+
+	UseMaxTotalFieldError bool
+	MaxTotalFieldError    float64
+
+	UseMaxAxialFieldError bool
+	MaxAxialFieldError    float64
+
+	HasPreviousState bool
+	PreviousState    string
+}
+
+type SucopGateVector struct {
+	North float64
+	East  float64
+	Down  float64
+}
+
+type SucopGateDiagnostics struct {
+	Mode           string
+	AllowSucop     bool
+	NextState      string
+	Observability  float64
+	PredictedAxial float64
+
+	HasTotalFieldError bool
+	TotalFieldError    float64
+
+	HasAxialFieldError bool
+	AxialFieldError    float64
+
+	Reasons []string
+
+	DotProduct float64
+	ToolAxis   SucopGateVector
+	FieldUnit  SucopGateVector
+
+	DisagreesLegacy bool
+}
+
+func parseGateMode(v string) survey.SucopGateMode {
+	switch survey.SucopGateMode(v) {
+	case survey.SucopGateModeLegacyOnly, survey.SucopGateModeAdvisory, survey.SucopGateModeAuthority:
+		return survey.SucopGateMode(v)
+	default:
+		return survey.SucopGateModeLegacyOnly
+	}
+}
+
+func parseGateState(v string) survey.SucopGateState {
+	switch survey.SucopGateState(v) {
+	case survey.SucopGateStateEnabled:
+		return survey.SucopGateStateEnabled
+	default:
+		return survey.SucopGateStateDisabled
+	}
+}
+
+func makeGateThresholds(in SucopGateSettings) survey.SucopGateThresholds {
+	return survey.SucopGateThresholds{
+		EnableObservability:       in.EnableObservability,
+		DisableObservability:      in.DisableObservability,
+		UseMinPredictedAxialField: in.UseMinPredictedAxialField,
+		MinPredictedAxialField:    in.MinPredictedAxialField,
+		UseMaxTotalFieldError:     in.UseMaxTotalFieldError,
+		MaxTotalFieldError:        in.MaxTotalFieldError,
+		UseMaxAxialFieldError:     in.UseMaxAxialFieldError,
+		MaxAxialFieldError:        in.MaxAxialFieldError,
+	}
+}
+
+func asGateDiagnostics(result survey.SucopGateResult, mode survey.SucopGateMode) SucopGateDiagnostics {
+	out := SucopGateDiagnostics{
+		Mode:               string(mode),
+		AllowSucop:         result.AllowSucop,
+		NextState:          string(result.NextState),
+		Observability:      result.Observability,
+		PredictedAxial:     result.PredictedAxialField,
+		Reasons:            make([]string, 0, len(result.Reasons)),
+		DotProduct:         result.Debug.DotProduct,
+		DisagreesLegacy:    false,
+		ToolAxis:           SucopGateVector{North: result.Debug.ToolAxis.North, East: result.Debug.ToolAxis.East, Down: result.Debug.ToolAxis.Down},
+		FieldUnit:          SucopGateVector{North: result.Debug.MagneticFieldUnit.North, East: result.Debug.MagneticFieldUnit.East, Down: result.Debug.MagneticFieldUnit.Down},
+		HasTotalFieldError: result.TotalFieldError != nil,
+		HasAxialFieldError: result.AxialFieldError != nil,
+	}
+	if result.TotalFieldError != nil {
+		out.TotalFieldError = *result.TotalFieldError
+	}
+	if result.AxialFieldError != nil {
+		out.AxialFieldError = *result.AxialFieldError
+	}
+	for _, reason := range result.Reasons {
+		out.Reasons = append(out.Reasons, string(reason))
+	}
+	return out
 }
 
 // MWDStation computes gravity toolface, inclination, raw/corrected azimuth with optional axial Bz.
 func (s *Service) MWDStation(args *MWDArgs, reply *MWDReply) error {
 	tlf := survey.GravityToolfaceRad(args.Gx, args.Gy)
 	inc := survey.InclinationFromGravityRad(args.Gx, args.Gy, args.Gz, tlf)
+	dAzi := survey.DeltaAziRad(args.Decl, args.Gridconv, args.Lat, args.Lon)
+	aziRawMag := survey.MagneticAzimuthRawRad(args.Bx, args.By, args.Bz, tlf, inc)
+	aziRawReported := survey.ReportedAzimuthRad(aziRawMag, dAzi)
+
+	totalFieldMeasured := math.Hypot(args.Bx, math.Hypot(args.By, args.Bz))
+	axialFieldMeasured := args.Bz
+	previousState := survey.SucopGateStateDisabled
+	if args.Gate.HasPreviousState {
+		previousState = parseGateState(args.Gate.PreviousState)
+	}
+	gateResult := survey.EvaluateSucopGate(
+		survey.SucopGateInput{
+			InclinationRad:     inc,
+			AzimuthRad:         aziRawReported,
+			DipAngleRad:        args.DipAngle,
+			DeclinationRad:     dAzi,
+			TotalFieldExpected: args.Btotal,
+			TotalFieldMeasured: &totalFieldMeasured,
+			AxialFieldMeasured: &axialFieldMeasured,
+		},
+		previousState,
+		makeGateThresholds(args.Gate),
+	)
+	mode := parseGateMode(args.Gate.Mode)
+	legacyAllow := args.ApplyAxial
+	formulaAllow := args.ApplyAxial && gateResult.AllowSucop
+
 	bz := args.Bz
-	if args.ApplyAxial {
+	applyAxial := false
+	switch mode {
+	case survey.SucopGateModeLegacyOnly, survey.SucopGateModeAdvisory:
+		applyAxial = legacyAllow
+	case survey.SucopGateModeAuthority:
+		applyAxial = formulaAllow
+	default:
+		applyAxial = formulaAllow
+	}
+	if applyAxial {
 		bz = survey.AxialBzCorrection(args.Gx, args.Gy, args.Gz, args.Bx, args.By, args.Bz, args.Btotal, args.DipAngle)
 		reply.BzCorr = bz
+		reply.BzCorrApplied = true
 	}
-	dAzi := survey.DeltaAziRad(args.Decl, args.Gridconv, args.Lat, args.Lon)
-	aziRaw := survey.MagneticAzimuthRawRad(args.Bx, args.By, args.Bz, tlf, inc)
 	aziCor := survey.MagneticAzimuthRawRad(args.Bx, args.By, bz, tlf, inc)
 	reply.Toolface = tlf
 	reply.Inc = inc
-	reply.AziRaw = survey.ReportedAzimuthRad(aziRaw, dAzi)
+	reply.AziRaw = aziRawReported
 	reply.AziCorrected = survey.ReportedAzimuthRad(aziCor, dAzi)
+
+	reply.Gate = asGateDiagnostics(gateResult, mode)
+	if mode == survey.SucopGateModeAdvisory && legacyAllow != formulaAllow {
+		reply.Gate.DisagreesLegacy = true
+		reply.Gate.Reasons = append(reply.Gate.Reasons, string(survey.SucopGateReasonLegacyFormulaDisagreement))
+	}
 	return nil
 }
 

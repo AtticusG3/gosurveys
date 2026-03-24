@@ -1,0 +1,341 @@
+param(
+  [Parameter(Position = 0)]
+  [ValidateSet("start", "stop", "restart", "status", "trace", "build")]
+  [string]$Action = "status",
+
+  [switch]$Force
+)
+
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = Split-Path -Parent $PSCommandPath
+$AppRoot = Join-Path $RepoRoot "apps\wellbore-survey-tauri"
+$BridgeRoot = Join-Path $AppRoot "bridge-go"
+$StatePath = Join-Path $RepoRoot ".service-pids.json"
+$LogDir = Join-Path $RepoRoot ".service-logs"
+
+$Services = @(
+  @{
+    Name = "rpc"
+    DisplayName = "Wellbore RPC"
+    Port = 9280
+    WorkingDir = $RepoRoot
+    Launch = 'go run ./cmd/wellbore-survey-rpc -listen 127.0.0.1:9280'
+  },
+  @{
+    Name = "bridge"
+    DisplayName = "HTTP Bridge"
+    Port = 9380
+    WorkingDir = $BridgeRoot
+    # Single-quoted RHS avoids embedded " in -Command (breaks Start-Process argument parsing).
+    Launch = '$env:WBS_RPC_TARGET=''127.0.0.1:9280''; $env:WBS_BRIDGE_LISTEN=''127.0.0.1:9380''; go run ./cmd/bridge'
+  },
+  @{
+    Name = "tauri"
+    DisplayName = "Tauri Dev"
+    Port = 1420
+    WorkingDir = $AppRoot
+    Launch = 'npm run tauri dev'
+  }
+)
+
+function Ensure-LogDir {
+  if (-not (Test-Path -LiteralPath $LogDir)) {
+    New-Item -ItemType Directory -Path $LogDir | Out-Null
+  }
+}
+
+function Load-State {
+  if (-not (Test-Path -LiteralPath $StatePath)) {
+    return @{}
+  }
+  try {
+    $raw = Get-Content -LiteralPath $StatePath -Raw
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+      return @{}
+    }
+    return ($raw | ConvertFrom-Json -AsHashtable)
+  } catch {
+    return @{}
+  }
+}
+
+function Save-State([hashtable]$state) {
+  ($state | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $StatePath -Encoding UTF8
+}
+
+function Get-PortPids([int]$Port) {
+  $lines = & netstat -ano -p tcp | Select-String -Pattern "LISTENING"
+  $results = New-Object System.Collections.Generic.HashSet[int]
+
+  foreach ($line in $lines) {
+    $parts = ($line.ToString() -replace "\s+", " ").Trim().Split(" ")
+    if ($parts.Length -lt 5) {
+      continue
+    }
+    $localAddr = $parts[1]
+    $pidText = $parts[4]
+    if ($localAddr -match ":(\d+)$") {
+      $localPort = [int]$Matches[1]
+      if ($localPort -eq $Port) {
+        $parsedProcessId = 0
+        if ([int]::TryParse($pidText, [ref]$parsedProcessId)) {
+          [void]$results.Add($parsedProcessId)
+        }
+      }
+    }
+  }
+
+  return @($results)
+}
+
+function Get-ProcessInfoByPid([int]$ProcessId) {
+  try {
+    return Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId"
+  } catch {
+    return $null
+  }
+}
+
+function Wait-ForPort([int]$Port, [int]$TimeoutMs = 30000) {
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+    $pids = Get-PortPids -Port $Port
+    if ($pids.Count -gt 0) {
+      return $true
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  return $false
+}
+
+function Wait-PortClosed([int]$Port, [int]$TimeoutMs = 10000) {
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+    $pids = Get-PortPids -Port $Port
+    if ($pids.Count -eq 0) {
+      return $true
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  return $false
+}
+
+function Kill-Pid([int]$ProcessId, [string]$Reason) {
+  if ($ProcessId -le 0) {
+    return
+  }
+  try {
+    Stop-Process -Id $ProcessId -Force -ErrorAction Stop
+    Write-Host ("[KILL] pid={0} reason={1}" -f $ProcessId, $Reason)
+  } catch {
+    Write-Host ("[WARN] failed to kill pid={0} reason={1}" -f $ProcessId, $Reason)
+  }
+}
+
+function Stop-ServiceByDefinition([hashtable]$Service, [hashtable]$State, [switch]$ForceKillOnly) {
+  $name = $Service.Name
+  $port = [int]$Service.Port
+  $savedPid = 0
+  if ($State.ContainsKey($name) -and $State[$name].ContainsKey("pid")) {
+    $savedPid = [int]$State[$name]["pid"]
+  }
+
+  if ($savedPid -gt 0) {
+    Kill-Pid -ProcessId $savedPid -Reason "$name saved_pid"
+  }
+
+  $portPids = Get-PortPids -Port $port
+  foreach ($ownerProcessId in $portPids) {
+    Kill-Pid -ProcessId $ownerProcessId -Reason "$name port_$port"
+  }
+
+  if (-not (Wait-PortClosed -Port $port -TimeoutMs 10000)) {
+    Write-Host ("[WARN] port {0} still in use after stop attempt" -f $port)
+    if ($ForceKillOnly) {
+      $retryPids = Get-PortPids -Port $port
+      foreach ($ownerProcessId in $retryPids) {
+        Kill-Pid -ProcessId $ownerProcessId -Reason "$name forced_port_$port"
+      }
+    }
+  }
+
+  if ($State.ContainsKey($name)) {
+    $State.Remove($name) | Out-Null
+  }
+}
+
+function Start-ServiceByDefinition([hashtable]$Service, [hashtable]$State, [switch]$ForceExistingKill) {
+  $name = $Service.Name
+  $display = $Service.DisplayName
+  $port = [int]$Service.Port
+  $cwd = $Service.WorkingDir
+  $launch = $Service.Launch
+
+  $inUse = Get-PortPids -Port $port
+  if ($inUse.Count -gt 0) {
+    if ($ForceExistingKill) {
+      foreach ($ownerProcessId in $inUse) {
+        Kill-Pid -ProcessId $ownerProcessId -Reason "$name prestart_port_$port"
+      }
+      Start-Sleep -Milliseconds 500
+    } else {
+      throw ("Cannot start {0}: port {1} is already in use by pid(s): {2}. Use -Force to kill and continue." -f $name, $port, ($inUse -join ","))
+    }
+  }
+
+  $stdoutLog = Join-Path $LogDir ("{0}.out.log" -f $name)
+  $stderrLog = Join-Path $LogDir ("{0}.err.log" -f $name)
+
+  $command = "Set-Location -LiteralPath '$cwd'; $launch"
+  $proc = Start-Process -FilePath "powershell.exe" `
+    -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", $command) `
+    -WorkingDirectory $cwd `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput $stdoutLog `
+    -RedirectStandardError $stderrLog `
+    -PassThru
+
+  if (-not $proc -or $proc.Id -le 0) {
+    throw ("Failed to start {0}" -f $name)
+  }
+
+  $ready = Wait-ForPort -Port $port -TimeoutMs 45000
+  if (-not $ready) {
+    Kill-Pid -ProcessId $proc.Id -Reason "$name start_timeout"
+    throw ("{0} did not bind port {1} within timeout. See logs: {2}, {3}" -f $display, $port, $stdoutLog, $stderrLog)
+  }
+
+  $boundPids = Get-PortPids -Port $port
+  $boundPidText = if ($boundPids.Count -gt 0) { $boundPids -join "," } else { "unknown" }
+  Write-Host ("[OK] started {0} pid={1} port={2} portPid={3}" -f $name, $proc.Id, $port, $boundPidText)
+
+  $State[$name] = @{
+    pid = $proc.Id
+    port = $port
+    startedAt = (Get-Date).ToString("o")
+    workingDir = $cwd
+    stdout = $stdoutLog
+    stderr = $stderrLog
+  }
+}
+
+function Print-TraceForService([hashtable]$Service, [hashtable]$State) {
+  $name = $Service.Name
+  $display = $Service.DisplayName
+  $port = [int]$Service.Port
+  $savedPid = ""
+  if ($State.ContainsKey($name) -and $State[$name].ContainsKey("pid")) {
+    $savedPid = [string]$State[$name]["pid"]
+  }
+
+  $portPids = Get-PortPids -Port $port
+  if ($portPids.Count -eq 0) {
+    Write-Host ("[TRACE] {0} ({1}) port={2} LISTENING=none savedPid={3}" -f $name, $display, $port, $savedPid)
+    return
+  }
+
+  foreach ($ownerProcessId in $portPids) {
+    $proc = Get-ProcessInfoByPid -ProcessId $ownerProcessId
+    if ($null -eq $proc) {
+      Write-Host ("[TRACE] {0} ({1}) port={2} pid={3} process=unknown" -f $name, $display, $port, $ownerProcessId)
+      continue
+    }
+    Write-Host ("[TRACE] {0} ({1}) port={2} pid={3} name={4} cmd={5}" -f $name, $display, $port, $ownerProcessId, $proc.Name, $proc.CommandLine)
+  }
+}
+
+function Start-All([switch]$ForceExistingKill) {
+  Ensure-LogDir
+  $state = Load-State
+  foreach ($svc in $Services) {
+    Start-ServiceByDefinition -Service $svc -State $state -ForceExistingKill:$ForceExistingKill
+    Save-State -state $state
+  }
+  Write-Host "[DONE] all services started in order: rpc -> bridge -> tauri"
+}
+
+function Stop-All([switch]$ForceStop) {
+  $state = Load-State
+  $reverse = @()
+  for ($i = $Services.Count - 1; $i -ge 0; $i--) {
+    $reverse += $Services[$i]
+  }
+  foreach ($svc in $reverse) {
+    Stop-ServiceByDefinition -Service $svc -State $state -ForceKillOnly:$ForceStop
+    Save-State -state $state
+  }
+  Write-Host "[DONE] all services stopped in order: tauri -> bridge -> rpc"
+}
+
+function Show-Status {
+  $state = Load-State
+  foreach ($svc in $Services) {
+    $portPids = Get-PortPids -Port ([int]$svc.Port)
+    $savedPid = ""
+    if ($state.ContainsKey($svc.Name) -and $state[$svc.Name].ContainsKey("pid")) {
+      $savedPid = [string]$state[$svc.Name]["pid"]
+    }
+    if ($portPids.Count -gt 0) {
+      Write-Host ("[UP]   {0} port={1} portPid={2} savedPid={3}" -f $svc.Name, $svc.Port, ($portPids -join ","), $savedPid)
+    } else {
+      Write-Host ("[DOWN] {0} port={1} savedPid={2}" -f $svc.Name, $svc.Port, $savedPid)
+    }
+  }
+}
+
+function Trace-All {
+  $state = Load-State
+  foreach ($svc in $Services) {
+    Print-TraceForService -Service $svc -State $state
+  }
+}
+
+function Invoke-BuildStep([string]$Label, [string]$WorkingDir, [string]$Command) {
+  Write-Host ("[BUILD] {0}" -f $Label)
+  $proc = Start-Process -FilePath "powershell.exe" `
+    -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Set-Location -LiteralPath '$WorkingDir'; $Command") `
+    -WorkingDirectory $WorkingDir `
+    -Wait `
+    -PassThru
+
+  if ($proc.ExitCode -ne 0) {
+    throw ("Build step failed: {0} (exit={1})" -f $Label, $proc.ExitCode)
+  }
+  Write-Host ("[OK] build step passed: {0}" -f $Label)
+}
+
+function Invoke-BuildAll {
+  Invoke-BuildStep -Label "rpc" -WorkingDir $RepoRoot -Command "go build ./cmd/wellbore-survey-rpc"
+  Invoke-BuildStep -Label "bridge" -WorkingDir $BridgeRoot -Command "go build ./cmd/bridge"
+  Invoke-BuildStep -Label "frontend" -WorkingDir $AppRoot -Command "npm run build"
+  Write-Host "[DONE] build completed: rpc -> bridge -> frontend"
+}
+
+switch ($Action) {
+  "start" {
+    Start-All -ForceExistingKill:$Force
+    break
+  }
+  "stop" {
+    Stop-All -ForceStop:$Force
+    break
+  }
+  "restart" {
+    Stop-All -ForceStop:$true
+    Start-All -ForceExistingKill:$Force
+    break
+  }
+  "status" {
+    Show-Status
+    break
+  }
+  "trace" {
+    Trace-All
+    break
+  }
+  "build" {
+    Invoke-BuildAll
+    break
+  }
+}

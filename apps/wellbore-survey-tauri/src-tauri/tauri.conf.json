@@ -1,18 +1,19 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Wellbore Survey MVP",
-  "version": "0.1.0",
-  "identifier": "com.cyberloop.wellbore.survey.mvp",
+  "productName": "GoSurveys",
+  "version": "0.2.0",
+  "identifier": "com.kevynwatkins.gosurveys",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build",
+    "beforeBundleCommand": "npm run build:bridge",
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
-        "title": "Wellbore Survey MVP",
+        "title": "GoSurveys",
         "width": 1440,
         "height": 900
       }
@@ -22,8 +23,9 @@
     }
   },
   "bundle": {
-    "active": false,
-    "targets": [],
-    "icon": ["icons/icon.png"]
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.png"],
+    "externalBin": ["../bin/bridge"]
   }
 }

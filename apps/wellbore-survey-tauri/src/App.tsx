@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Command } from "@tauri-apps/plugin-shell";
+import ReactMarkdown from "react-markdown";
 import { parseCsvToRows } from "./data/csv";
 import { processRows } from "./compute/pipeline";
 import { DataGrid, type GridColumn } from "./components/DataGrid";
@@ -9,16 +11,42 @@ import { PlaybackControls } from "./components/PlaybackControls";
 import { PlotPanels } from "./components/PlotPanels";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { StatusPanel } from "./components/StatusPanel";
+import { SidetrackLineageDiagram } from "./components/SidetrackLineageDiagram";
 import { loadSettings, saveSettings } from "./settings/store";
 import type { ComputedRow, RawRow, WitsRecord } from "./data/types";
 import { mapWitsFrameToRow } from "./data/wits";
+import { buildWitsMergePolicy, WitsFrameMergeCache } from "./data/witsMerge";
 
-type TabId = "main" | "projections" | "settings";
+type TabId = "main" | "projections" | "settings" | "help";
+
+const HELP_DOC_MODULES = import.meta.glob(["../../../docs/user/README.md"], {
+  eager: true,
+  query: "?raw",
+  import: "default"
+}) as Record<string, string>;
+
+const HELP_DOCS = Object.entries(HELP_DOC_MODULES)
+  .map(([path, content]) => {
+    const normalizedPath = path.replace(/^(\.\.\/)+/, "");
+    return {
+      path: normalizedPath,
+      title: normalizedPath.replace(/^docs\//, "").replace(/\.md$/i, ""),
+      content
+    };
+  })
+  .sort((a, b) => a.path.localeCompare(b.path));
 
 const SURVEY_COLUMNS: GridColumn[] = [
   { key: "timestamp", label: "Timestamp" },
   { key: "rowIndex", label: "Row" },
+  { key: "holeDepthM", label: "Hole Depth (m)" },
   { key: "md", label: "MD (m)" },
+  { key: "cl", label: "CL (m)" },
+  { key: "rigState", label: "Rig State" },
+  { key: "rigSubState", label: "Rig SubState" },
+  { key: "rigStateCode", label: "IADC Code" },
+  { key: "rigStateConfidence", label: "State Conf" },
+  { key: "rigStateReason", label: "State Reason" },
   { key: "incComputedDeg", label: "Inc (deg)" },
   { key: "aziComputedDeg", label: "Azi (deg)" },
   { key: "tfComputedDeg", label: "TF (deg)" },
@@ -26,9 +54,16 @@ const SURVEY_COLUMNS: GridColumn[] = [
   { key: "ns", label: "NS (m)" },
   { key: "ew", label: "EW (m)" },
   { key: "vsec", label: "VSEC (m)" },
-  { key: "gravTotalMg", label: "Grav (mGal)" },
+  { key: "gravTotalMg", label: "Grav (milli-g)" },
   { key: "magTotalNt", label: "Mag (nT)" },
   { key: "dipDeg", label: "Dip (deg)" },
+  { key: "qcDebug", label: "QC Debug" },
+  { key: "sucopMode", label: "SUCOP Mode" },
+  { key: "sucopState", label: "SUCOP State" },
+  { key: "sucopAllow", label: "SUCOP Allow" },
+  { key: "sucopObservability", label: "S_obs" },
+  { key: "sucopPredictedAxialNt", label: "Pred Axial (nT)" },
+  { key: "sucopReasonCodes", label: "SUCOP Reasons" },
   { key: "surveySource", label: "Source" },
   { key: "sidetrackId", label: "ST" },
   { key: "skipReason", label: "Skip Reason" }
@@ -37,8 +72,10 @@ const SURVEY_COLUMNS: GridColumn[] = [
 const PROJECTION_COLUMNS: GridColumn[] = [
   { key: "rowIndex", label: "Row" },
   { key: "timestamp", label: "Timestamp" },
+  { key: "holeDepthM", label: "Hole Depth (m)" },
   { key: "bitDepthM", label: "Bit Depth (m)" },
   { key: "md", label: "MD (m)" },
+  { key: "cl", label: "CL (m)" },
   { key: "incComputedDeg", label: "Inc (deg)" },
   { key: "aziComputedDeg", label: "Azi (deg)" },
   { key: "tvd", label: "TVD (m)" },
@@ -47,8 +84,34 @@ const PROJECTION_COLUMNS: GridColumn[] = [
   { key: "vsec", label: "VSEC (m)" },
   { key: "ropMPerHr", label: "ROP (m/hr)" },
   { key: "rpm", label: "RPM" },
+  { key: "rigState", label: "Rig State" },
+  { key: "rigSubState", label: "Rig SubState" },
   { key: "sidetrackId", label: "ST" }
 ];
+
+interface SidetrackSummaryRow {
+  sidetrackId: number;
+  parentSidetrackId: number | null;
+  startDate: string;
+  endDate: string;
+  startHdM: number | null;
+  finishHdM: number | null;
+  tieOnTvd: number | null;
+  tieOnVsec: number | null;
+  lengthM: number | null;
+}
+
+function finiteNumber(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function fmtNum(value: number | null, digits = 2): string {
+  return value === null ? "-" : value.toFixed(digits);
+}
+
+function sidetrackName(sidetrackId: number): string {
+  return `ST${sidetrackId + 1}`;
+}
 
 export default function App(): JSX.Element {
   const isNativeTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -61,8 +124,12 @@ export default function App(): JSX.Element {
   const [playing, setPlaying] = useState(false);
   const [witsConnected, setWitsConnected] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("main");
+  const [activeSurveySidetrackId, setActiveSurveySidetrackId] = useState<number | null>(null);
   const timer = useRef<number | null>(null);
+  const witsFlushTimer = useRef<number | null>(null);
   const witsIndexRef = useRef(0);
+  const witsMergeCacheRef = useRef(new WitsFrameMergeCache(buildWitsMergePolicy(settings)));
+  const witsMergePolicyRef = useRef(JSON.stringify(buildWitsMergePolicy(settings)));
   const settingsRef = useRef(settings);
   const csvFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -76,32 +143,85 @@ export default function App(): JSX.Element {
   }, [settings]);
 
   useEffect(() => {
+    if (!import.meta.env.DEV && isNativeTauri) {
+      Command.sidecar("bridge", [], { env: { WBS_EMBEDDED: "1" } })
+        .spawn()
+        .catch((err) => console.warn("Could not spawn bridge sidecar:", err));
+    }
+  }, [isNativeTauri]);
+
+  useEffect(() => {
     const setup = async () => {
-      const offStatus = await listen<{ connected: boolean }>("wits-status", (evt) => {
-        setWitsConnected(evt.payload.connected);
-      });
-      const offLog = await listen<string>("wits-log", (evt) => {
-        setErrors((prev) => [...prev, String(evt.payload)].slice(-100));
-      });
-      const offFrame = await listen<{ records: WitsRecord[] }>("wits-frame", (evt) => {
-        const activeSettings = settingsRef.current;
-        const row = mapWitsFrameToRow(
-          evt.payload.records,
-          activeSettings.witsMappings,
-          witsIndexRef.current,
-          activeSettings.csvSentinels
-        );
-        witsIndexRef.current += 1;
+      const clearWitsFlushTimer = (): void => {
+        if (witsFlushTimer.current !== null) {
+          window.clearTimeout(witsFlushTimer.current);
+          witsFlushTimer.current = null;
+        }
+      };
+
+      const appendMergedFrames = (mergedFrames: WitsRecord[][], activeSettings = settingsRef.current): void => {
+        if (mergedFrames.length === 0) return;
         setRawRows((prev) => {
-          const nextRaw = [...prev, row];
+          const nextRaw = [...prev];
+          for (const frame of mergedFrames) {
+            const row = mapWitsFrameToRow(
+              frame,
+              activeSettings.witsMappings,
+              witsIndexRef.current,
+              activeSettings.csvSentinels
+            );
+            witsIndexRef.current += 1;
+            nextRaw.push(row);
+          }
           void processRows(settingsRef.current, nextRaw).then((result) => {
             setRows(result.rows);
             setErrors((old) => [...old, ...result.errors].slice(-100));
           });
           return nextRaw;
         });
+      };
+
+      const scheduleWitsFlushTimer = (): void => {
+        clearWitsFlushTimer();
+        const waitMs = witsMergeCacheRef.current.msUntilDeadline(Date.now());
+        if (waitMs === null) return;
+        witsFlushTimer.current = window.setTimeout(() => {
+          appendMergedFrames(witsMergeCacheRef.current.flushExpired(Date.now()));
+          scheduleWitsFlushTimer();
+        }, Math.max(1, waitMs));
+      };
+
+      const offStatus = await listen<{ connected: boolean }>("wits-status", (evt) => {
+        const connected = evt.payload.connected;
+        setWitsConnected(connected);
+        if (!connected) {
+          appendMergedFrames(witsMergeCacheRef.current.flushAll());
+          clearWitsFlushTimer();
+        }
+      });
+      const offLog = await listen<string>("wits-log", (evt) => {
+        setErrors((prev) => [...prev, String(evt.payload)].slice(-100));
+      });
+      const offFrame = await listen<{ records: WitsRecord[] }>("wits-frame", (evt) => {
+        const activeSettings = settingsRef.current;
+        const nextPolicy = buildWitsMergePolicy(activeSettings);
+        const nextPolicyKey = JSON.stringify(nextPolicy);
+        if (nextPolicyKey !== witsMergePolicyRef.current) {
+          appendMergedFrames(witsMergeCacheRef.current.flushAll(), activeSettings);
+          witsMergeCacheRef.current = new WitsFrameMergeCache(nextPolicy);
+          witsMergePolicyRef.current = nextPolicyKey;
+        }
+        const flushedFrames = witsMergeCacheRef.current.ingest(
+          evt.payload.records,
+          Date.now(),
+          activeSettings.witsMappings,
+          activeSettings.csvSentinels
+        );
+        appendMergedFrames(flushedFrames, activeSettings);
+        scheduleWitsFlushTimer();
       });
       return () => {
+        clearWitsFlushTimer();
         offStatus();
         offLog();
         offFrame();
@@ -129,8 +249,82 @@ export default function App(): JSX.Element {
   }, [playing, speed, rows.length]);
 
   const visibleRows = useMemo(() => rows.slice(0, current + 1), [rows, current]);
+  const replayRow = useMemo(() => {
+    if (rows.length === 0) return null;
+    const idx = Math.max(0, Math.min(current, rows.length - 1));
+    return rows[idx];
+  }, [rows, current]);
   const surveyRows = useMemo(() => visibleRows.filter((r) => r.surveyAccepted), [visibleRows]);
+  const surveyRowsBySidetrack = useMemo(() => {
+    const grouped = new Map<number, ComputedRow[]>();
+    for (const row of surveyRows) {
+      const bucket = grouped.get(row.sidetrackId);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        grouped.set(row.sidetrackId, [row]);
+      }
+    }
+    return [...grouped.entries()].sort((a, b) => a[0] - b[0]);
+  }, [surveyRows]);
   const projectionRows = useMemo(() => visibleRows.filter((r) => r.isProjection), [visibleRows]);
+  useEffect(() => {
+    if (surveyRowsBySidetrack.length === 0) {
+      if (activeSurveySidetrackId !== null) {
+        setActiveSurveySidetrackId(null);
+      }
+      return;
+    }
+    const hasCurrent = activeSurveySidetrackId !== null && surveyRowsBySidetrack.some(([sidetrackId]) => sidetrackId === activeSurveySidetrackId);
+    if (!hasCurrent) {
+      setActiveSurveySidetrackId(surveyRowsBySidetrack[0][0]);
+    }
+  }, [surveyRowsBySidetrack, activeSurveySidetrackId]);
+  const sidetrackSummaryRows = useMemo<SidetrackSummaryRow[]>(() => {
+    const acceptedBySidetrack = new Map<number, ComputedRow[]>();
+    for (let i = 0; i < visibleRows.length; i += 1) {
+      const row = visibleRows[i];
+      if (!row.surveyAccepted) continue;
+      const bucket = acceptedBySidetrack.get(row.sidetrackId);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        acceptedBySidetrack.set(row.sidetrackId, [row]);
+      }
+    }
+
+    const out: SidetrackSummaryRow[] = [];
+    for (const [sidetrackId, stRows] of acceptedBySidetrack.entries()) {
+      if (stRows.length === 0) continue;
+      const orderedRows = [...stRows].sort((a, b) => a.rowIndex - b.rowIndex);
+      const firstRow = orderedRows[0];
+      const lastRow = orderedRows[orderedRows.length - 1];
+      const kickoffRow = orderedRows.find((r) => r.isSidetrackKickoff) ?? firstRow;
+      const tieOnRowIdx = kickoffRow.tieOnRowIdx;
+      const tieOn = tieOnRowIdx !== null && tieOnRowIdx >= 0 && tieOnRowIdx < rows.length ? rows[tieOnRowIdx] : null;
+
+      const startHdM = finiteNumber(firstRow.holeDepthM);
+      const finishHdM = finiteNumber(lastRow.holeDepthM);
+      const tieOnTvd = finiteNumber(tieOn?.tvd);
+      const tieOnVsec = finiteNumber(tieOn?.vsec);
+      const lengthM = startHdM !== null && finishHdM !== null ? finishHdM - startHdM : null;
+
+      out.push({
+        sidetrackId,
+        parentSidetrackId: kickoffRow.parentSidetrackId,
+        startDate: firstRow.timestamp || "-",
+        endDate: lastRow.timestamp || "-",
+        startHdM,
+        finishHdM,
+        tieOnTvd,
+        tieOnVsec,
+        lengthM
+      });
+    }
+
+    out.sort((a, b) => a.sidetrackId - b.sidetrackId);
+    return out;
+  }, [visibleRows, rows]);
 
   const processCsvText = async (text: string): Promise<void> => {
     const parsed = parseCsvToRows(text, settings.csvMapping, settings.csvSentinels);
@@ -200,46 +394,10 @@ export default function App(): JSX.Element {
     }
   };
 
-  const handlePasteTsv = (text: string): void => {
-    const lines = text.trim().split(/\r?\n/);
-    if (lines.length === 0) return;
-    const base = rawRows.length;
-    const pasted: RawRow[] = lines.map((line, idx) => {
-      const parts = line.split("\t");
-      const n = (i: number): number | null => {
-        const v = Number(parts[i]);
-        return Number.isFinite(v) ? v : null;
-      };
-      return {
-        rowIndex: base + idx,
-        timestamp: parts[0] || "",
-        bitDepthM: n(1),
-        ropMPerHr: n(2),
-        rpm: n(3),
-        gx: n(4),
-        gy: n(5),
-        gz: n(6),
-        bx: n(7),
-        by: n(8),
-        bz: n(9),
-        incDeg: null,
-        aziDeg: null,
-        toolfaceDeg: null,
-        source: "csv"
-      };
-    });
-    const next = [...rawRows, ...pasted];
-    setRawRows(next);
-    void processRows(settings, next).then((result) => {
-      setRows(result.rows);
-      setErrors((prev) => [...prev, ...result.errors].slice(-100));
-    });
-  };
-
   return (
     <main>
       <header>
-        <h1>Wellbore Survey</h1>
+        <h1>GoSurveys</h1>
         <div className="actions">
           <button onClick={() => void handleLoadCsv()}>Load CSV</button>
           <button onClick={() => void handleStartWits()}>Start WITS</button>
@@ -263,26 +421,108 @@ export default function App(): JSX.Element {
         <button className={activeTab === "settings" ? "tab active" : "tab"} onClick={() => setActiveTab("settings")}>
           Settings
         </button>
+        <button className={activeTab === "help" ? "tab active" : "tab"} onClick={() => setActiveTab("help")}>
+          Help
+        </button>
       </nav>
 
       {activeTab === "main" && (
         <>
-          <PlaybackControls
-            current={current}
-            total={rows.length}
-            speed={speed}
-            playing={playing}
-            onSeek={setCurrent}
-            onPlayToggle={() => setPlaying((v) => !v)}
-            onSpeed={setSpeed}
-          />
-          <StatusPanel
-            witsConnected={witsConnected}
-            lastTimestamp={visibleRows.length > 0 ? visibleRows[visibleRows.length - 1].timestamp : ""}
-            messages={errors}
-          />
+          <section className={witsConnected ? "main-top-row wits-connected" : "main-top-row"}>
+            {!witsConnected && (
+              <div>
+                <PlaybackControls
+                  current={current}
+                  total={rows.length}
+                  speed={speed}
+                  playing={playing}
+                  currentRow={replayRow}
+                  onSeek={setCurrent}
+                  onPlayToggle={() => setPlaying((v) => !v)}
+                  onSpeed={setSpeed}
+                />
+              </div>
+            )}
+            <div>
+              <StatusPanel
+                witsConnected={witsConnected}
+                lastTimestamp={visibleRows.length > 0 ? visibleRows[visibleRows.length - 1].timestamp : ""}
+                messages={errors}
+              />
+            </div>
+          </section>
+          <section className="secondary-row">
+            <section className="panel lineage-panel">
+              <h3>Sidetracks</h3>
+              <SidetrackLineageDiagram rows={visibleRows} chartHeight={360} />
+            </section>
+            <section className="panel sidetrack-summary-panel">
+              <h3>Sidetrack Summary</h3>
+              <div className="grid-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>ST Name</th>
+                      <th>Parent ST</th>
+                      <th>Start Date</th>
+                      <th>End Date</th>
+                      <th>Start HD (m)</th>
+                      <th>Finish HD (m)</th>
+                      <th>Tie on TVD</th>
+                      <th>Tie on VSEC</th>
+                      <th>Length (m)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sidetrackSummaryRows.map((r) => (
+                      <tr key={`sidetrack-summary-${r.sidetrackId}`}>
+                        <td>{sidetrackName(r.sidetrackId)}</td>
+                        <td>{r.parentSidetrackId === null ? "-" : sidetrackName(r.parentSidetrackId)}</td>
+                        <td>{r.startDate}</td>
+                        <td>{r.endDate}</td>
+                        <td>{fmtNum(r.startHdM, 2)}</td>
+                        <td>{fmtNum(r.finishHdM, 2)}</td>
+                        <td>{fmtNum(r.tieOnTvd, 2)}</td>
+                        <td>{fmtNum(r.tieOnVsec, 2)}</td>
+                        <td>{fmtNum(r.lengthM, 2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </section>
           <PlotPanels rows={visibleRows} />
-          <DataGrid title="Accepted Surveys" rows={surveyRows} columns={SURVEY_COLUMNS} onPasteTsv={handlePasteTsv} />
+          <section className="panel">
+            <h3>Accepted Surveys</h3>
+            {surveyRowsBySidetrack.length === 0 ? (
+              <div>No accepted surveys available.</div>
+            ) : (
+              <>
+                <div className="subtab-bar">
+                  {surveyRowsBySidetrack.map(([sidetrackId, stRows]) => (
+                    <button
+                      key={`sidetrack-grid-tab-${sidetrackId}`}
+                      className={activeSurveySidetrackId === sidetrackId ? "tab active" : "tab"}
+                      onClick={() => setActiveSurveySidetrackId(sidetrackId)}
+                    >
+                      {sidetrackName(sidetrackId)} ({stRows.length})
+                    </button>
+                  ))}
+                </div>
+                {surveyRowsBySidetrack.map(([sidetrackId, stRows]) =>
+                  activeSurveySidetrackId === sidetrackId ? (
+                    <DataGrid
+                      key={`sidetrack-grid-${sidetrackId}`}
+                      title={`Accepted Surveys - ${sidetrackName(sidetrackId)}`}
+                      rows={stRows}
+                      columns={SURVEY_COLUMNS}
+                    />
+                  ) : null
+                )}
+              </>
+            )}
+          </section>
         </>
       )}
 
@@ -292,6 +532,26 @@ export default function App(): JSX.Element {
 
       {activeTab === "settings" && (
         <SettingsPanel value={settings} onChange={setSettings} />
+      )}
+
+      {activeTab === "help" && (
+        <section className="help-docs panel">
+          <h3>Documentation</h3>
+          <p className="help-intro">
+            These docs are bundled with the app and available offline.
+          </p>
+          <div className="help-docs-list">
+            {HELP_DOCS.map((doc) => (
+              <article key={doc.path} className="help-doc panel">
+                <h4>{doc.title}</h4>
+                <p className="help-doc-path">{doc.path}</p>
+                <div className="help-markdown">
+                  <ReactMarkdown>{doc.content}</ReactMarkdown>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
       )}
     </main>
   );

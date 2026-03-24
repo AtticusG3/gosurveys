@@ -40,6 +40,9 @@ dump.sql
 
 *.pid
 *~
+.service-pids.json
+.service-logs/
+*.exe
 
 # Local large data file
 MR127L - 30s PasonData.csv

@@ -1,3 +1,3 @@
-module github.com/cyberloop/suslik/gorpc
+module github.com/kevynwatkins/gosurveys
 
 go 1.22

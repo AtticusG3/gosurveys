@@ -11,7 +11,7 @@ const (
 	ModeAuto // pick slide vs rotate from RPM thresholds
 )
 
-// CourseLengthM is the metric course length used in Suslik PDP (degrees per 30 m).
+// CourseLengthM is the metric course length used in legacy PDP workflows (degrees per 30 m).
 const CourseLengthM = 30.0
 
 // CourseLengthFt is the imperial course length (degrees per 100 ft).
@@ -73,7 +73,7 @@ func SlidingIncAziAfterDogleg(inc1, azi1, beta, toolfaceHS float64) (inc2, azi2 
 }
 
 // RotatingIncAziFromRates applies constant build and turn rates (deg per course length) over deltaMD.
-// inc1, azi1 in radians; rates match Suslik-style br/tr scaling.
+// inc1, azi1 in radians; rates match legacy br/tr scaling.
 func RotatingIncAziFromRates(inc1, azi1, deltaMD float64, buildDegPerCL, turnDegPerCL float64, isMetric bool) (inc2, azi2 float64) {
 	cl := CourseLengthFt
 	if isMetric {
@@ -215,10 +215,10 @@ func ProjectDeadReckoning(prev DeadReckonState, in DeadReckonInput) DeadReckonSt
 	if math.IsNaN(tf) {
 		tf = 0
 	}
-	tf = CheckToolfaceRadSuslik(tf)
+	tf = CheckToolfaceRadLegacy(tf)
 	if in.SlideTrend != nil && in.SlideTrend.TotalMD > 0 && !math.IsNaN(in.SlideTrend.AvgToolfaceRad) {
 		tf = CircularMeanAngleRad([]float64{tf, in.SlideTrend.AvgToolfaceRad})
-		tf = CheckToolfaceRadSuslik(tf)
+		tf = CheckToolfaceRadLegacy(tf)
 	}
 
 	dlsSlide := in.DLSDegPerCL
@@ -276,8 +276,8 @@ func ProjectDeadReckoning(prev DeadReckonState, in DeadReckonInput) DeadReckonSt
 	}
 }
 
-// CheckToolfaceRadSuslik nudges toolface away from 0, pi, and 2*pi like PdpCalc.checkToolface.
-func CheckToolfaceRadSuslik(tf float64) float64 {
+// CheckToolfaceRadLegacy nudges toolface away from 0, pi, and 2*pi like PdpCalc.checkToolface.
+func CheckToolfaceRadLegacy(tf float64) float64 {
 	const eps = 1e-10
 	if math.IsNaN(tf) || math.IsInf(tf, 0) {
 		return eps

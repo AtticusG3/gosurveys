@@ -23,7 +23,18 @@ export const defaultSettings: AppSettings = {
     longitudeDeg: 0,
     bTotal: 0,
     dipAngleDeg: 0,
-    applyAxial: false
+    applyAxial: false,
+    sucopGate: {
+      mode: "advisory",
+      enableObservability: 0.2,
+      disableObservability: 0.15,
+      useMinPredictedAxialField: false,
+      minPredictedAxialField: 9000,
+      useMaxTotalFieldError: true,
+      maxTotalFieldError: 1500,
+      useMaxAxialFieldError: false,
+      maxAxialFieldError: 2500
+    }
   },
   sensorOrientation: {
     gxSign: -1,
@@ -33,12 +44,26 @@ export const defaultSettings: AppSettings = {
     bySign: 1,
     bzSign: 1
   },
+  qc: {
+    gravToleranceMg: 3,
+    magToleranceNt: 500,
+    dipToleranceDeg: 0.75,
+    expectedGravMg: 1000,
+    gravInputUnit: "g",
+    magInputUnit: "gauss"
+  },
   csvMapping: {
     date: "YYYY/MM/DD",
     time: "HH:MM:SS",
+    holeDepthM: "Hole Depth (meters)",
     bitDepthM: "Bit Depth (meters)",
     ropMPerHr: "Rate Of Penetration (m_per_hr)",
     rpm: "Rotary RPM (RPM)",
+    torque: "Torque (N*m)",
+    pumpRate1Lpm: "Pump 1 Rate (lpm)",
+    pumpRate2Lpm: "Pump 2 Rate (lpm)",
+    pumpRate3Lpm: "Pump 3 Rate (lpm)",
+    pumpRateTotalLpm: "Total Pump Rate (lpm)",
     gx: "Gx (N/A)",
     gy: "Gy (N/A)",
     gz: "Gz (N/A)",
@@ -54,7 +79,15 @@ export const defaultSettings: AppSettings = {
   witsHost: "127.0.0.1",
   witsPort: 4000,
   witsMappings: [
+    { internalField: "date", recordId: "" },
+    { internalField: "time", recordId: "" },
+    { internalField: "holeDepthM", recordId: "0108" },
     { internalField: "bitDepthM", recordId: "0230" },
+    { internalField: "torque", recordId: "0135" },
+    { internalField: "pumpRate1Lpm", recordId: "0114" },
+    { internalField: "pumpRate2Lpm", recordId: "0115" },
+    { internalField: "pumpRate3Lpm", recordId: "0116" },
+    { internalField: "pumpRateTotalLpm", recordId: "0117" },
     { internalField: "gx", recordId: "1201" },
     { internalField: "gy", recordId: "1202" },
     { internalField: "gz", recordId: "1203" },
@@ -67,5 +100,18 @@ export const defaultSettings: AppSettings = {
     { internalField: "azimuthDeg", recordId: "1211" },
     { internalField: "toolfaceDeg", recordId: "1212" },
     { internalField: "nearBitIncDeg", recordId: "1214" }
-  ]
+  ],
+  witsMerge: {
+    flushTimeoutSec: 90,
+    maxFramesPerGroup: 20,
+    fieldRules: [
+      { internalField: "bitDepthM", maxWaitSec: 0 },
+      { internalField: "gx", maxWaitSec: 12 },
+      { internalField: "gy", maxWaitSec: 12 },
+      { internalField: "gz", maxWaitSec: 12 },
+      { internalField: "bx", maxWaitSec: 12 },
+      { internalField: "by", maxWaitSec: 12 },
+      { internalField: "bz", maxWaitSec: 12 }
+    ]
+  }
 };

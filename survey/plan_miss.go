@@ -5,7 +5,7 @@ import "math"
 // PlanMissFromDeltas computes horizontal/vertical miss in a vertical section of azimuth vsa (radians).
 // dns := surveyNS - planNS, dew := surveyEW - planEW at common MD.
 //
-// LegacySuslikVD replicates the decompiled sign: VD = planTVD - surveyTVD.
+// LegacyPlanVD replicates the decompiled sign: VD = planTVD - surveyTVD.
 // When false, VD follows the common directional convention: VD = surveyTVD - planTVD
 // (positive when the actual hole is deeper than the plan at that MD).
 type PlanMiss struct {
@@ -16,10 +16,10 @@ type PlanMiss struct {
 }
 
 // PlanMissVerticalSection computes HD/VD miss given pre-formed deltas and TVD values.
-func PlanMissVerticalSection(dns, dew, surveyTVD, planTVD, vsa float64, legacySuslikVD bool) PlanMiss {
+func PlanMissVerticalSection(dns, dew, surveyTVD, planTVD, vsa float64, legacyPlanVD bool) PlanMiss {
 	var pm PlanMiss
 	pm.HD = math.Cos(vsa)*dew - math.Sin(vsa)*dns
-	if legacySuslikVD {
+	if legacyPlanVD {
 		pm.VD = planTVD - surveyTVD
 	} else {
 		pm.VD = surveyTVD - planTVD

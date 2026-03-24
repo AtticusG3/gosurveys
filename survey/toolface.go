@@ -3,7 +3,7 @@ package survey
 import "math"
 
 // GravityToolfaceRad (SUCTLF) is gravity-based toolface in the high-side plane, radians [0,2pi).
-// gx, gy are gravity components in the tool frame (same convention as Suslik SUCTLF).
+// gx, gy are gravity components in the tool frame (same convention as the legacy SUCTLF workflow).
 func GravityToolfaceRad(gx, gy float64) float64 {
 	if gx == 0 && gy == 0 {
 		return 0
@@ -45,7 +45,7 @@ func MagneticAzimuthRawRad(bx, by, bz, tlf, inc float64) float64 {
 // DoglegToolfaceRad is the minimum-curvature dogleg toolface measured from the high side of the
 // upper (shallower) station, radians [0, 2*pi). prev = upper, next = lower along hole.
 //
-// Suslik's documented getToolface used sin(I2) in the atan2 numerator; the usual industry form
+// The legacy getToolface variant used sin(I2) in the atan2 numerator; the usual industry form
 // (e.g. upper-station high-side frame) uses sin(I1). See Formulas and Calculations for Drilling.
 func DoglegToolfaceRad(prevInc, prevAzi, nextInc, nextAzi float64) float64 {
 	dA := nextAzi - prevAzi
@@ -58,8 +58,8 @@ func DoglegToolfaceRad(prevInc, prevAzi, nextInc, nextAzi float64) float64 {
 	return tf
 }
 
-// DoglegToolfaceLegacySuslik matches the decompiled helper formula (may disagree with upper-station convention).
-func DoglegToolfaceLegacySuslik(prevInc, prevAzi, nextInc, nextAzi float64) float64 {
+// DoglegToolfaceLegacy matches the decompiled helper formula (may disagree with upper-station convention).
+func DoglegToolfaceLegacy(prevInc, prevAzi, nextInc, nextAzi float64) float64 {
 	dA := nextAzi - prevAzi
 	y := math.Sin(nextInc) * math.Sin(dA)
 	x := math.Sin(nextInc)*math.Cos(prevInc)*math.Cos(dA) - math.Sin(prevInc)*math.Cos(nextInc)

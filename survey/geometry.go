@@ -2,13 +2,13 @@ package survey
 
 import "math"
 
-// HOffsetRad is -ns*sin(vsa) + ew*cos(vsa) (Suslik survey-helper), radians/length units consistent with ns/ew.
+// HOffsetRad is -ns*sin(vsa) + ew*cos(vsa) (legacy survey-helper), radians/length units consistent with ns/ew.
 func HOffsetRad(ns, ew, vsa float64) float64 {
 	return -ns*math.Sin(vsa) + ew*math.Cos(vsa)
 }
 
 // VSecIncrementRad returns incremental vertical-section horizontal distance along section azimuth vsa.
-// dns, dew are segment deltas (next-prev). This replaces Suslik's |horizontal|*cos(vsa-azi), which
+// dns, dew are segment deltas (next-prev). This replaces the legacy |horizontal|*cos(vsa-azi), which
 // wrongly assumes the chord aligns with the survey azimuth.
 func VSecIncrementRad(dns, dew, vsa float64) float64 {
 	return dns*math.Cos(vsa) + dew*math.Sin(vsa)
@@ -25,7 +25,7 @@ func ClosureAzimuthRad(ns, ew float64) float64 {
 }
 
 // BuildTurnRatesDegPerUnit returns build (inc) and turn (azi) rates in degrees per cf length units of MD.
-// mdStep is next.md - prev.md. isMetric uses cf=30 else 100 (Suslik convention).
+// mdStep is next.md - prev.md. isMetric uses cf=30 else 100 (legacy convention).
 func BuildTurnRatesDegPerUnit(prevInc, prevAzi, nextInc, nextAzi, mdStep float64, isMetric bool) (br, tr float64) {
 	cf := 100.0
 	if isMetric {
@@ -41,7 +41,7 @@ func BuildTurnRatesDegPerUnit(prevInc, prevAzi, nextInc, nextAzi, mdStep float64
 	return br, tr
 }
 
-// DeltaAziRad (Suslik getDeltaAzi): dAzi = decl - gridconv*coefficient; coefficient flips sign when lat*lon >= 0.
+// DeltaAziRad (legacy getDeltaAzi): dAzi = decl - gridconv*coefficient; coefficient flips sign when lat*lon >= 0.
 func DeltaAziRad(decl, gridconv, lat, lon float64) float64 {
 	coeff := 1.0
 	if lat != 0 && lon != 0 && lat*lon >= 0 {

@@ -58,7 +58,7 @@ func TestDoglegToolfaceDiffersFromLegacyWhenExpected(t *testing.T) {
 	i2 := DegToRad(20)
 	a2 := DegToRad(30)
 	u := DoglegToolfaceRad(i1, a1, i2, a2)
-	l := DoglegToolfaceLegacySuslik(i1, a1, i2, a2)
+	l := DoglegToolfaceLegacy(i1, a1, i2, a2)
 	if math.Abs(u-l) < 1e-6 {
 		t.Logf("note: legacy and upper-station toolface equal for this case (u=%v l=%v)", u, l)
 	}

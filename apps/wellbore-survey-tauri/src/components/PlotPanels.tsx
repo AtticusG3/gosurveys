@@ -1,24 +1,26 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import {
   CategoryScale,
   Chart as ChartJS,
-  Legend,
   LineElement,
   LinearScale,
   PointElement,
   Tooltip
 } from "chart.js";
+import zoomPlugin from "chartjs-plugin-zoom";
 import { Line } from "react-chartjs-2";
 import type { ComputedRow } from "../data/types";
+import { getSidetrackColorSet } from "./sidetrackColors";
 
-ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, Tooltip, Legend);
-
-const SURVEY_COLORS = ["#4da3ff", "#ff6b6b", "#ffa94d", "#a78bfa", "#38bdf8", "#f472b6"];
-const PROJ_COLORS = ["#1a5f99", "#993f3f", "#996630", "#6b5b99", "#216e94", "#934469"];
+ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, Tooltip, zoomPlugin);
 
 interface XY {
   x: number;
   y: number;
+}
+
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 type DatasetDef = {
@@ -49,24 +51,64 @@ function bounds(points: XY[]): { xMin: number; xMax: number; yMin: number; yMax:
   };
 }
 
+function squareBounds(points: XY[]): { xMin: number; xMax: number; yMin: number; yMax: number } {
+  if (points.length === 0) {
+    return { xMin: -1, xMax: 1, yMin: -1, yMax: 1 };
+  }
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const xMin = Math.min(...xs);
+  const xMax = Math.max(...xs);
+  const yMin = Math.min(...ys);
+  const yMax = Math.max(...ys);
+  const centerX = (xMin + xMax) / 2;
+  const centerY = (yMin + yMax) / 2;
+  const halfSpan = Math.max(xMax - xMin, yMax - yMin, 1) / 2;
+  const paddedHalf = halfSpan * 1.05;
+  return {
+    xMin: centerX - paddedHalf,
+    xMax: centerX + paddedHalf,
+    yMin: centerY - paddedHalf,
+    yMax: centerY + paddedHalf
+  };
+}
+
 interface Props {
   rows: ComputedRow[];
 }
 
 export function PlotPanels({ rows }: Props): JSX.Element {
+  const verticalChartRef = useRef<ChartJS<"line"> | null>(null);
+  const horizontalChartRef = useRef<ChartJS<"line"> | null>(null);
+
+  const resetVerticalZoom = (): void => {
+    verticalChartRef.current?.resetZoom();
+  };
+
+  const resetHorizontalZoom = (): void => {
+    horizontalChartRef.current?.resetZoom();
+  };
+
+  const resetAllZoom = (): void => {
+    resetVerticalZoom();
+    resetHorizontalZoom();
+  };
+
   const { vertDatasets, horzDatasets, allVertPts, allHorzPts, maxTvd } = useMemo(() => {
     const sidetrackIds = [...new Set(rows.map((r) => r.sidetrackId))].sort((a, b) => a - b);
     const vds: DatasetDef[] = [];
     const hds: DatasetDef[] = [];
+    const vertTieDatasets: DatasetDef[] = [];
+    const horzTieDatasets: DatasetDef[] = [];
     const allV: XY[] = [];
     const allH: XY[] = [];
     let mTvd = 0;
 
     for (let si = 0; si < sidetrackIds.length; si += 1) {
       const stId = sidetrackIds[si];
+      const stName = `ST${stId + 1}`;
       const stRows = rows.filter((r) => r.sidetrackId === stId);
-      const surveyColor = SURVEY_COLORS[si % SURVEY_COLORS.length];
-      const projColor = PROJ_COLORS[si % PROJ_COLORS.length];
+      const { survey: surveyColor, projection: projColor } = getSidetrackColorSet(si);
 
       const survV: XY[] = [];
       const projV: XY[] = [];
@@ -77,7 +119,7 @@ export function PlotPanels({ rows }: Props): JSX.Element {
         if (r.tvd === null || r.vsec === null || r.ns === null || r.ew === null) continue;
         if (!Number.isFinite(r.tvd) || !Number.isFinite(r.vsec) || !Number.isFinite(r.ns) || !Number.isFinite(r.ew)) continue;
         const vPt: XY = { x: r.vsec, y: -r.tvd };
-        const hPt: XY = { x: r.ns, y: r.ew };
+        const hPt: XY = { x: r.ew, y: r.ns };
         if (r.tvd > mTvd) mTvd = r.tvd;
         if (r.surveyAccepted) {
           survV.push(vPt);
@@ -90,30 +132,23 @@ export function PlotPanels({ rows }: Props): JSX.Element {
         allH.push(hPt);
       }
 
-      survV.sort((a, b) => b.y - a.y);
-      survH.sort((a, b) => {
-        const mdA = survV.findIndex((p) => p === a);
-        const mdB = survV.findIndex((p) => p === b);
-        return mdA - mdB;
-      });
-
       if (survV.length > 0) {
         vds.push({
-          label: `ST${stId} survey`,
+          label: `${stName} survey`,
           data: survV,
           borderColor: surveyColor,
           backgroundColor: surveyColor,
-          pointRadius: 3,
+          pointRadius: 2.25,
           borderWidth: 2,
           showLine: true,
           order: 1
         });
         hds.push({
-          label: `ST${stId} survey`,
+          label: `${stName} survey`,
           data: survH,
           borderColor: surveyColor,
           backgroundColor: surveyColor,
-          pointRadius: 3,
+          pointRadius: 2.25,
           borderWidth: 2,
           showLine: true,
           order: 1
@@ -121,7 +156,7 @@ export function PlotPanels({ rows }: Props): JSX.Element {
       }
       if (projV.length > 0) {
         vds.push({
-          label: `ST${stId} proj`,
+          label: `${stName} proj`,
           data: projV,
           borderColor: projColor,
           backgroundColor: projColor,
@@ -131,7 +166,7 @@ export function PlotPanels({ rows }: Props): JSX.Element {
           order: 2
         });
         hds.push({
-          label: `ST${stId} proj`,
+          label: `${stName} proj`,
           data: projH,
           borderColor: projColor,
           backgroundColor: projColor,
@@ -141,52 +176,144 @@ export function PlotPanels({ rows }: Props): JSX.Element {
           order: 2
         });
       }
+
+      const kickoffRow = stRows.find((r) => r.surveyAccepted && r.isSidetrackKickoff && r.tieOnRowIdx !== null);
+      if (kickoffRow && kickoffRow.tieOnRowIdx !== null) {
+        const tieOnRow = rows[kickoffRow.tieOnRowIdx];
+        if (
+          tieOnRow &&
+          isFiniteNumber(tieOnRow.tvd) &&
+          isFiniteNumber(tieOnRow.vsec) &&
+          isFiniteNumber(tieOnRow.ns) &&
+          isFiniteNumber(tieOnRow.ew) &&
+          isFiniteNumber(kickoffRow.tvd) &&
+          isFiniteNumber(kickoffRow.vsec) &&
+          isFiniteNumber(kickoffRow.ns) &&
+          isFiniteNumber(kickoffRow.ew)
+        ) {
+          vertTieDatasets.push({
+            label: `${stName} tie`,
+            data: [
+              { x: tieOnRow.vsec, y: -tieOnRow.tvd },
+              { x: kickoffRow.vsec, y: -kickoffRow.tvd }
+            ],
+            borderColor: "#ffd166",
+            backgroundColor: "#ffd166",
+            pointRadius: 2,
+            borderWidth: 1.5,
+            showLine: true,
+            borderDash: [6, 4],
+            order: 0
+          });
+          horzTieDatasets.push({
+            label: `${stName} tie`,
+            data: [
+              { x: tieOnRow.ew, y: tieOnRow.ns },
+              { x: kickoffRow.ew, y: kickoffRow.ns }
+            ],
+            borderColor: "#ffd166",
+            backgroundColor: "#ffd166",
+            pointRadius: 2,
+            borderWidth: 1.5,
+            showLine: true,
+            borderDash: [6, 4],
+            order: 0
+          });
+        }
+      }
     }
 
-    return { vertDatasets: vds, horzDatasets: hds, allVertPts: allV, allHorzPts: allH, maxTvd: mTvd };
+    return {
+      vertDatasets: [...vertTieDatasets, ...vds],
+      horzDatasets: [...horzTieDatasets, ...hds],
+      allVertPts: allV,
+      allHorzPts: allH,
+      maxTvd: mTvd
+    };
   }, [rows]);
 
   const vb = bounds(allVertPts);
-  const hb = bounds(allHorzPts);
+  const hb = squareBounds(allHorzPts);
   const depthPad = Math.max(1, maxTvd) * 0.05;
 
   return (
     <section className="panel">
       <h2>Plots</h2>
-      <div className="plot-grid">
-        <div>
+      <div className="grid-tools">
+        <button type="button" onClick={resetVerticalZoom}>
+          Reset Vertical Zoom
+        </button>
+        <button type="button" onClick={resetHorizontalZoom}>
+          Reset Horizontal Zoom
+        </button>
+        <button type="button" onClick={resetAllZoom}>
+          Reset All
+        </button>
+      </div>
+      <div className="primary-plots-grid">
+        <div className="plot-card">
           <h3>Vertical Plane (VSEC vs TVD)</h3>
-          <Line
-            data={{ datasets: vertDatasets }}
-            options={{
-              parsing: false,
-              animation: false,
-              scales: {
-                x: { type: "linear", min: vb.xMin, max: vb.xMax, title: { display: true, text: "VSEC (m)" } },
-                y: {
-                  type: "linear",
-                  min: -(maxTvd + depthPad),
-                  max: depthPad,
-                  ticks: { callback: (value) => Math.abs(Number(value)).toFixed(0) },
-                  title: { display: true, text: "TVD (m)" }
+          <div className="responsive-square-plot">
+            <Line
+              ref={verticalChartRef}
+              data={{ datasets: vertDatasets }}
+              options={{
+                parsing: false,
+                animation: false,
+                maintainAspectRatio: false,
+                plugins: {
+                  legend: { display: false },
+                  zoom: {
+                    pan: { enabled: true, mode: "xy" },
+                    zoom: {
+                      wheel: { enabled: true },
+                      pinch: { enabled: true },
+                      mode: "xy"
+                    }
+                  }
+                },
+                scales: {
+                  x: { type: "linear", min: vb.xMin, max: vb.xMax, title: { display: true, text: "VSEC (m)" } },
+                  y: {
+                    type: "linear",
+                    min: -(maxTvd + depthPad),
+                    max: depthPad,
+                    ticks: { callback: (value) => Math.abs(Number(value)).toFixed(0) },
+                    title: { display: true, text: "TVD (m)" }
+                  }
                 }
-              }
-            }}
-          />
+              }}
+            />
+          </div>
         </div>
-        <div>
-          <h3>Horizontal Plane (NS vs EW)</h3>
-          <Line
-            data={{ datasets: horzDatasets }}
-            options={{
-              parsing: false,
-              animation: false,
-              scales: {
-                x: { type: "linear", min: hb.xMin, max: hb.xMax, title: { display: true, text: "NS (m)" } },
-                y: { type: "linear", min: hb.yMin, max: hb.yMax, title: { display: true, text: "EW (m)" } }
-              }
-            }}
-          />
+        <div className="plot-card">
+          <h3>Horizontal Plane (EW vs NS)</h3>
+          <div className="responsive-square-plot">
+            <Line
+              ref={horizontalChartRef}
+              data={{ datasets: horzDatasets }}
+              options={{
+                parsing: false,
+                animation: false,
+                maintainAspectRatio: false,
+                plugins: {
+                  legend: { display: false },
+                  zoom: {
+                    pan: { enabled: true, mode: "xy" },
+                    zoom: {
+                      wheel: { enabled: true },
+                      pinch: { enabled: true },
+                      mode: "xy"
+                    }
+                  }
+                },
+                scales: {
+                  x: { type: "linear", min: hb.xMin, max: hb.xMax, title: { display: true, text: "EW (m)" } },
+                  y: { type: "linear", min: hb.yMin, max: hb.yMax, title: { display: true, text: "NS (m)" } }
+                }
+              }}
+            />
+          </div>
         </div>
       </div>
     </section>

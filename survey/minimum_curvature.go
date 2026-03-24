@@ -16,7 +16,7 @@ type McSegment struct {
 	DLSDegPer30m float64
 }
 
-const mcSmallDogleg = 0.02 // rad; match documented Suslik threshold
+const mcSmallDogleg = 0.02 // rad; match documented legacy threshold
 
 // ratioFactor returns RF = (2/beta)*tan(beta/2) with stable small-angle expansion.
 func ratioFactor(beta float64) float64 {

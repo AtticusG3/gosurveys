@@ -1,0 +1,101 @@
+# Developer guide
+
+This guide is for **contributors**: repository layout, how pieces connect, build and test commands, and where to extend behavior. User-facing steps are in the [User guide](../user/README.md); ports and HTTP/RPC contracts are in the [Integration guide](../integration/README.md). Repository ownership and development attribution: Kevyn Watkins.
+
+## Repository map
+
+| Path | Role |
+|------|------|
+| `go.mod` | Module: `github.com/kevynwatkins/gosurveys` |
+| `survey/` | Pure Go wellbore survey math (minimum curvature, MWD, chain, plan miss, dead reckoning). See package doc in `survey/doc.go`. |
+| `rpcsrv/` | `WellboreSurvey` net/rpc façade: wraps `survey` types and methods. |
+| `cmd/wellbore-survey-rpc/` | Binary: TCP listener, `rpc.RegisterName("WellboreSurvey", ...)`, `rpc.ServeConn`. |
+| `apps/wellbore-survey-tauri/` | Tauri 2 + Vite + React 18 + TypeScript. |
+| `apps/wellbore-survey-tauri/bridge-go/` | Small Go HTTP server translating JSON to RPC (used by the web UI). |
+| `apps/wellbore-survey-tauri/src-tauri/` | Rust: file read, WITS TCP client, commands, events. |
+| `manage-services.ps1` | Windows helper to start/stop RPC, bridge, and Tauri dev. |
+
+Protocol references at repo root ([WITS_PROTOCOL.md](../../WITS_PROTOCOL.md), [TCP_CLIENT.md](../../TCP_CLIENT.md), [TCP_SERVER.md](../../TCP_SERVER.md)) describe wire format; the **Tauri WITS client** is Rust, not Python, but frames must still match.
+
+## Prerequisites
+
+- **Go** 1.22+
+- **Node** 20+
+- **Rust** toolchain (for Tauri)
+
+## Build and run (short)
+
+From repository root — RPC server:
+
+```text
+go run ./cmd/wellbore-survey-rpc -listen 127.0.0.1:9280
+```
+
+Bridge (from `apps/wellbore-survey-tauri/bridge-go`):
+
+```text
+go run ./cmd/bridge
+```
+
+App:
+
+```text
+cd apps/wellbore-survey-tauri
+npm install
+npm run tauri dev
+```
+
+Full options, env vars, and `manage-services.ps1`: [GoSurveys app README](../../apps/wellbore-survey-tauri/README.md).
+
+## Frontend architecture (conceptual)
+
+- **`src/App.tsx`**: Tabs (Surveys + Plots, Projections, Settings); CSV load; WITS start/stop via Tauri `invoke`; subscribes to `wits-status`, `wits-log`, `wits-frame`.
+- **`src/compute/pipeline.ts`**: Orchestrates raw rows through rig-state classification, QC, MWD solve/fallback selection, sidetrack detection, chain solve, and projections.
+- **`src/compute/bridgeClient.ts`**: HTTP `fetch` to bridge (`/api/mwd-station`, `/api/recalc-chain`, batch MWD). Timeouts and retries live here.
+- **`src/data/csv.ts`**, **`src/data/wits.ts`**, **`src/data/witsMerge.ts`**: Ingestion, WITS mapping, and frame-to-row merge policy.
+- **`src/settings/`**: Persisted settings (`store.ts`, `defaults.ts`).
+- **`src/components/`**: `DataGrid`, `PlotPanels`, `SettingsPanel`, `PlaybackControls`, `StatusPanel`, `SidetrackLineageDiagram`.
+
+Running **`vite` alone** (no Tauri) gives browser mode: CSV via file input works; WITS and native file dialog do not — see `App.tsx` `isNativeTauri` checks.
+
+## Backend (Go) extension points
+
+- **New survey math**: implement in `survey/`, expose via new methods on `rpcsrv.Service`, register through existing RPC server (no registry change needed beyond method name).
+- **New HTTP endpoints**: add handlers in `bridge-go/cmd/bridge/main.go`, mirror JSON shapes expected by TypeScript or document for external clients ([Integration guide](../integration/README.md)).
+
+## Rust / Tauri
+
+- Commands: `apps/wellbore-survey-tauri/src-tauri/src/commands/mod.rs`
+- WITS client loop: `src-tauri/src/wits/mod.rs`
+- Capabilities and config: `src-tauri/tauri.conf.json`, `capabilities/default.json`
+
+## Tests
+
+**TypeScript / Vitest** (from `apps/wellbore-survey-tauri`):
+
+```text
+npm test
+```
+
+Covers CSV, WITS parsing, rules, units, etc. (see `src/__tests__/`).
+
+Recent tests include sidetrack lineage, rig-state/activity gates, and WITS merge behavior.
+
+**Go tests** (from repository root):
+
+```text
+go test ./...
+```
+
+## Coding conventions
+
+Match existing style in each layer (Go `gofmt`, TypeScript/React patterns in the app). Prefer extending `survey` + `rpcsrv` + bridge rather than duplicating math in the UI.
+
+## Cross-links
+
+| Topic | Document |
+|-------|----------|
+| End-user usage | [User guide](../user/README.md) |
+| Ports, JSON API, RPC list | [Integration guide](../integration/README.md) |
+| Doc index | [Documentation hub](../README.md) |
+| Repository overview | [Root README](../../README.md) |

@@ -12,12 +12,14 @@ interface Props {
   title: string;
   rows: ComputedRow[];
   columns: GridColumn[];
-  onPasteTsv?: (text: string) => void;
 }
 
-function cell(v: unknown): string {
+function cell(v: unknown, key: SortKey): string {
   if (v === null || v === undefined) {
     return "";
+  }
+  if (key === "sidetrackId" && typeof v === "number" && Number.isFinite(v)) {
+    return String(v + 1);
   }
   if (typeof v === "number") {
     return Number.isFinite(v) ? v.toFixed(3) : "";
@@ -28,7 +30,7 @@ function cell(v: unknown): string {
   return String(v);
 }
 
-export function DataGrid({ title, rows, columns, onPasteTsv }: Props): JSX.Element {
+export function DataGrid({ title, rows, columns }: Props): JSX.Element {
   const [sortKey, setSortKey] = useState<SortKey>("rowIndex");
   const [desc, setDesc] = useState(false);
   const [filter, setFilter] = useState("");
@@ -61,18 +63,6 @@ export function DataGrid({ title, rows, columns, onPasteTsv }: Props): JSX.Eleme
         <input placeholder="filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <button onClick={() => setDesc((v) => !v)}>Sort {desc ? "desc" : "asc"}</button>
       </div>
-      {onPasteTsv && (
-        <textarea
-          className="paste-box"
-          placeholder="Paste TSV rows here and click import"
-          onBlur={(e) => {
-            if (e.target.value.trim()) {
-              onPasteTsv(e.target.value);
-              e.target.value = "";
-            }
-          }}
-        />
-      )}
       <div className="grid-wrap">
         <table className="data-table">
           <thead>
@@ -88,7 +78,7 @@ export function DataGrid({ title, rows, columns, onPasteTsv }: Props): JSX.Eleme
             {filtered.map((r) => (
               <tr key={`${r.source}-${r.rowIndex}`}>
                 {columns.map((col) => (
-                  <td key={col.key}>{cell(r[col.key])}</td>
+                  <td key={col.key}>{cell(r[col.key], col.key)}</td>
                 ))}
               </tr>
             ))}

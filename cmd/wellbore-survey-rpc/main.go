@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/rpc"
 
-	"github.com/cyberloop/suslik/gorpc/rpcsrv"
+	"github.com/kevynwatkins/gosurveys/rpcsrv"
 )
 
 func main() {

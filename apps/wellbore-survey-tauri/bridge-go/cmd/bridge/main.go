@@ -6,14 +6,44 @@ import (
 	"net/http"
 	"net/rpc"
 	"os"
+	"strings"
 	"time"
 
-	"github.com/cyberloop/suslik/gorpc/rpcsrv"
-	"github.com/cyberloop/suslik/gorpc/survey"
+	"github.com/kevynwatkins/gosurveys/rpcsrv"
+	"github.com/kevynwatkins/gosurveys/survey"
 )
 
 type server struct {
+	backend   surveyBackend
 	rpcTarget string
+	embedded  bool
+}
+
+type surveyBackend interface {
+	MWDStation(args *rpcsrv.MWDArgs, reply *rpcsrv.MWDReply) error
+	RecalcChain(args *rpcsrv.RecalcChainArgs, reply *rpcsrv.RecalcChainReply) error
+}
+
+type rpcBackend struct {
+	target string
+}
+
+func (b *rpcBackend) MWDStation(args *rpcsrv.MWDArgs, reply *rpcsrv.MWDReply) error {
+	c, err := rpc.Dial("tcp", b.target)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Call("WellboreSurvey.MWDStation", args, reply)
+}
+
+func (b *rpcBackend) RecalcChain(args *rpcsrv.RecalcChainArgs, reply *rpcsrv.RecalcChainReply) error {
+	c, err := rpc.Dial("tcp", b.target)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Call("WellboreSurvey.RecalcChain", args, reply)
 }
 
 func withCORS(next http.Handler) http.Handler {
@@ -29,15 +59,6 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
-func (s *server) withRPC(fn func(c *rpc.Client) error) error {
-	c, err := rpc.Dial("tcp", s.rpcTarget)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	return fn(c)
-}
-
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -45,35 +66,40 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func (s *server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"rpcTarget": s.rpcTarget,
-		"time":      time.Now().UTC().Format(time.RFC3339),
-	})
+	info := map[string]any{"ok": true, "time": time.Now().UTC().Format(time.RFC3339)}
+	if !s.embedded {
+		info["rpcTarget"] = s.rpcTarget
+	} else {
+		info["mode"] = "embedded"
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 type mwdRequest struct {
-	Gx         float64 `json:"gx"`
-	Gy         float64 `json:"gy"`
-	Gz         float64 `json:"gz"`
-	Bx         float64 `json:"bx"`
-	By         float64 `json:"by"`
-	Bz         float64 `json:"bz"`
-	Btotal     float64 `json:"btotal"`
-	DipAngle   float64 `json:"dipAngle"`
-	Decl       float64 `json:"decl"`
-	Gridconv   float64 `json:"gridconv"`
-	Lat        float64 `json:"lat"`
-	Lon        float64 `json:"lon"`
-	ApplyAxial bool    `json:"applyAxial"`
+	Gx         float64                  `json:"gx"`
+	Gy         float64                  `json:"gy"`
+	Gz         float64                  `json:"gz"`
+	Bx         float64                  `json:"bx"`
+	By         float64                  `json:"by"`
+	Bz         float64                  `json:"bz"`
+	Btotal     float64                  `json:"btotal"`
+	DipAngle   float64                  `json:"dipAngle"`
+	Decl       float64                  `json:"decl"`
+	Gridconv   float64                  `json:"gridconv"`
+	Lat        float64                  `json:"lat"`
+	Lon        float64                  `json:"lon"`
+	ApplyAxial bool                     `json:"applyAxial"`
+	Gate       rpcsrv.SucopGateSettings `json:"gate"`
 }
 
 type mwdReply struct {
-	Toolface     float64 `json:"toolface"`
-	Inc          float64 `json:"inc"`
-	AziRaw       float64 `json:"aziRaw"`
-	AziCorrected float64 `json:"aziCorrected"`
-	BzCorr       float64 `json:"bzCorr"`
+	Toolface      float64                     `json:"toolface"`
+	Inc           float64                     `json:"inc"`
+	AziRaw        float64                     `json:"aziRaw"`
+	AziCorrected  float64                     `json:"aziCorrected"`
+	BzCorr        float64                     `json:"bzCorr"`
+	BzCorrApplied bool                        `json:"bzCorrApplied"`
+	Gate          rpcsrv.SucopGateDiagnostics `json:"gate"`
 }
 
 type mwdBatchRequest struct {
@@ -85,13 +111,14 @@ type mwdBatchRequest struct {
 		By float64 `json:"by"`
 		Bz float64 `json:"bz"`
 	} `json:"rows"`
-	Btotal     float64 `json:"btotal"`
-	DipAngle   float64 `json:"dipAngle"`
-	Decl       float64 `json:"decl"`
-	Gridconv   float64 `json:"gridconv"`
-	Lat        float64 `json:"lat"`
-	Lon        float64 `json:"lon"`
-	ApplyAxial bool    `json:"applyAxial"`
+	Btotal     float64                  `json:"btotal"`
+	DipAngle   float64                  `json:"dipAngle"`
+	Decl       float64                  `json:"decl"`
+	Gridconv   float64                  `json:"gridconv"`
+	Lat        float64                  `json:"lat"`
+	Lon        float64                  `json:"lon"`
+	ApplyAxial bool                     `json:"applyAxial"`
+	Gate       rpcsrv.SucopGateSettings `json:"gate"`
 }
 
 type mwdBatchReply struct {
@@ -110,33 +137,34 @@ func (s *server) mwdStation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var reply rpcsrv.MWDReply
-	err := s.withRPC(func(c *rpc.Client) error {
-		return c.Call("WellboreSurvey.MWDStation", &rpcsrv.MWDArgs{
-			Gx:         req.Gx,
-			Gy:         req.Gy,
-			Gz:         req.Gz,
-			Bx:         req.Bx,
-			By:         req.By,
-			Bz:         req.Bz,
-			Btotal:     req.Btotal,
-			DipAngle:   req.DipAngle,
-			Decl:       req.Decl,
-			Gridconv:   req.Gridconv,
-			Lat:        req.Lat,
-			Lon:        req.Lon,
-			ApplyAxial: req.ApplyAxial,
-		}, &reply)
-	})
+	err := s.backend.MWDStation(&rpcsrv.MWDArgs{
+		Gx:         req.Gx,
+		Gy:         req.Gy,
+		Gz:         req.Gz,
+		Bx:         req.Bx,
+		By:         req.By,
+		Bz:         req.Bz,
+		Btotal:     req.Btotal,
+		DipAngle:   req.DipAngle,
+		Decl:       req.Decl,
+		Gridconv:   req.Gridconv,
+		Lat:        req.Lat,
+		Lon:        req.Lon,
+		ApplyAxial: req.ApplyAxial,
+		Gate:       req.Gate,
+	}, &reply)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, mwdReply{
-		Toolface:     reply.Toolface,
-		Inc:          reply.Inc,
-		AziRaw:       reply.AziRaw,
-		AziCorrected: reply.AziCorrected,
-		BzCorr:       reply.BzCorr,
+		Toolface:      reply.Toolface,
+		Inc:           reply.Inc,
+		AziRaw:        reply.AziRaw,
+		AziCorrected:  reply.AziCorrected,
+		BzCorr:        reply.BzCorr,
+		BzCorrApplied: reply.BzCorrApplied,
+		Gate:          reply.Gate,
 	})
 }
 
@@ -155,20 +183,18 @@ func (s *server) mwdBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, err := rpc.Dial("tcp", s.rpcTarget)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	defer client.Close()
-
 	out := mwdBatchReply{
 		Results: make([]mwdReply, len(req.Rows)),
 		Errors:  make([]string, len(req.Rows)),
 	}
+	prevGateState := req.Gate.PreviousState
+	hasPrevGateState := req.Gate.HasPreviousState
 	for i, row := range req.Rows {
 		var reply rpcsrv.MWDReply
-		callErr := client.Call("WellboreSurvey.MWDStation", &rpcsrv.MWDArgs{
+		gate := req.Gate
+		gate.PreviousState = prevGateState
+		gate.HasPreviousState = hasPrevGateState
+		callErr := s.backend.MWDStation(&rpcsrv.MWDArgs{
 			Gx:         row.Gx,
 			Gy:         row.Gy,
 			Gz:         row.Gz,
@@ -182,40 +208,48 @@ func (s *server) mwdBatch(w http.ResponseWriter, r *http.Request) {
 			Lat:        req.Lat,
 			Lon:        req.Lon,
 			ApplyAxial: req.ApplyAxial,
+			Gate:       gate,
 		}, &reply)
 		if callErr != nil {
 			out.Errors[i] = callErr.Error()
 			continue
 		}
+		if reply.Gate.NextState != "" {
+			prevGateState = reply.Gate.NextState
+			hasPrevGateState = true
+		}
 		out.Results[i] = mwdReply{
-			Toolface:     reply.Toolface,
-			Inc:          reply.Inc,
-			AziRaw:       reply.AziRaw,
-			AziCorrected: reply.AziCorrected,
-			BzCorr:       reply.BzCorr,
+			Toolface:      reply.Toolface,
+			Inc:           reply.Inc,
+			AziRaw:        reply.AziRaw,
+			AziCorrected:  reply.AziCorrected,
+			BzCorr:        reply.BzCorr,
+			BzCorrApplied: reply.BzCorrApplied,
+			Gate:          reply.Gate,
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 type chainStation struct {
-	MD  float64 `json:"md"`
-	Inc float64 `json:"inc"`
-	Azi float64 `json:"azi"`
-	TVD float64 `json:"tvd,omitempty"`
-	NS  float64 `json:"ns,omitempty"`
-	EW  float64 `json:"ew,omitempty"`
+	MD   float64 `json:"md"`
+	Inc  float64 `json:"inc"`
+	Azi  float64 `json:"azi"`
+	TVD  float64 `json:"tvd,omitempty"`
+	NS   float64 `json:"ns,omitempty"`
+	EW   float64 `json:"ew,omitempty"`
 	VSec float64 `json:"vSec,omitempty"`
 }
 
 type recalcRequest struct {
 	Anchor struct {
-		MD  float64 `json:"md"`
-		Inc float64 `json:"inc"`
-		Azi float64 `json:"azi"`
-		TVD float64 `json:"tvd"`
-		NS  float64 `json:"ns"`
-		EW  float64 `json:"ew"`
+		MD   float64 `json:"md"`
+		Inc  float64 `json:"inc"`
+		Azi  float64 `json:"azi"`
+		TVD  float64 `json:"tvd"`
+		NS   float64 `json:"ns"`
+		EW   float64 `json:"ew"`
+		VSec float64 `json:"vSec"`
 	} `json:"anchor"`
 	AnchorNil bool           `json:"anchorNil"`
 	Stations  []chainStation `json:"stations"`
@@ -248,21 +282,20 @@ func (s *server) recalcChain(w http.ResponseWriter, r *http.Request) {
 	args := rpcsrv.RecalcChainArgs{
 		AnchorNil: req.AnchorNil,
 		Anchor: survey.Station{
-			MD:  req.Anchor.MD,
-			Inc: req.Anchor.Inc,
-			Azi: req.Anchor.Azi,
-			TVD: req.Anchor.TVD,
-			NS:  req.Anchor.NS,
-			EW:  req.Anchor.EW,
+			MD:   req.Anchor.MD,
+			Inc:  req.Anchor.Inc,
+			Azi:  req.Anchor.Azi,
+			TVD:  req.Anchor.TVD,
+			NS:   req.Anchor.NS,
+			EW:   req.Anchor.EW,
+			VSec: req.Anchor.VSec,
 		},
 		Stations: inStations,
 		VSA:      req.VSA,
 	}
 
 	var reply rpcsrv.RecalcChainReply
-	err := s.withRPC(func(c *rpc.Client) error {
-		return c.Call("WellboreSurvey.RecalcChain", &args, &reply)
-	})
+	err := s.backend.RecalcChain(&args, &reply)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -283,6 +316,12 @@ func (s *server) recalcChain(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	embedded := false
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("WBS_EMBEDDED"))) {
+	case "1", "true", "yes", "on":
+		embedded = true
+	}
+
 	rpcTarget := os.Getenv("WBS_RPC_TARGET")
 	if rpcTarget == "" {
 		rpcTarget = "127.0.0.1:9280"
@@ -292,13 +331,24 @@ func main() {
 		listenAddr = "127.0.0.1:9380"
 	}
 
-	s := &server{rpcTarget: rpcTarget}
+	var backend surveyBackend
+	if embedded {
+		backend = new(rpcsrv.Service)
+	} else {
+		backend = &rpcBackend{target: rpcTarget}
+	}
+
+	s := &server{backend: backend, rpcTarget: rpcTarget, embedded: embedded}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.health)
 	mux.HandleFunc("/api/mwd-station", s.mwdStation)
 	mux.HandleFunc("/api/mwd-batch", s.mwdBatch)
 	mux.HandleFunc("/api/recalc-chain", s.recalcChain)
 
-	log.Printf("wellbore-survey-bridge listening on %s, rpc target %s", listenAddr, rpcTarget)
+	if embedded {
+		log.Printf("wellbore-survey-bridge listening on %s (embedded mode)", listenAddr)
+	} else {
+		log.Printf("wellbore-survey-bridge listening on %s, rpc target %s", listenAddr, rpcTarget)
+	}
 	log.Fatal(http.ListenAndServe(listenAddr, withCORS(mux)))
 }

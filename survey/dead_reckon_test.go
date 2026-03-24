@@ -59,8 +59,8 @@ func TestProjectDeadReckoningAdvancesMD(t *testing.T) {
 	}
 }
 
-func TestCheckToolfaceRadSuslik(t *testing.T) {
-	tf := CheckToolfaceRadSuslik(0)
+func TestCheckToolfaceRadLegacy(t *testing.T) {
+	tf := CheckToolfaceRadLegacy(0)
 	if tf <= 0 || tf > 1e-8 {
 		t.Fatalf("nudged tf %v", tf)
 	}
