@@ -7,5 +7,12 @@ export default defineConfig({
     port: 1420,
     strictPort: true
   },
-  clearScreen: false
+  clearScreen: false,
+  test: {
+    environment: "node",
+    include: ["src/**/*.test.ts"],
+    benchmark: {
+      include: ["src/__benchmarks__/**/*.bench.ts"]
+    }
+  }
 });

@@ -9,6 +9,7 @@
     "build:bridge": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-bridge.ps1",
     "preview": "vite preview",
     "test": "vitest run --passWithNoTests",
+    "bench": "vitest bench --run",
     "tauri": "tauri"
   },
   "dependencies": {
