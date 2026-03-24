@@ -1,4 +1,6 @@
-import type { AppSettings, Mode, SensorOrientation, WitsMappingRow, WitsMergeFieldRule } from "../data/types";
+import { useEffect, useState } from "react";
+import { updateFirstBhaBitLead } from "../compute/bhaSurvey";
+import type { AppSettings, BHAConfig, Mode, SensorOrientation, ToolMode, WitsMappingRow, WitsMergeFieldRule } from "../data/types";
 
 interface Props {
   value: AppSettings;
@@ -55,14 +57,75 @@ const sensorAxes: Array<{ key: keyof SensorOrientation; label: string }> = [
   { key: "bzSign", label: "Bz" }
 ];
 
+function newBhaId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `bha-${Date.now()}`;
+}
+
 export function SettingsPanel({ value, onChange }: Props): JSX.Element {
+  const bhaList = value.bhaConfigs.length > 0 ? value.bhaConfigs : [];
+  const [bhaTab, setBhaTab] = useState(0);
+  useEffect(() => {
+    if (bhaTab >= bhaList.length && bhaList.length > 0) {
+      setBhaTab(bhaList.length - 1);
+    }
+  }, [bhaTab, bhaList.length]);
+
   const set = <K extends keyof AppSettings>(key: K, v: AppSettings[K]) => onChange({ ...value, [key]: v });
   const setMode = (mode: Mode) => set("mode", mode);
   const setAnchor = (patch: Partial<AppSettings["anchor"]>) => onChange({ ...value, anchor: { ...value.anchor, ...patch } });
   const setGeo = (patch: Partial<AppSettings["geomagnetic"]>) => onChange({ ...value, geomagnetic: { ...value.geomagnetic, ...patch } });
   const setQc = (patch: Partial<AppSettings["qc"]>) => onChange({ ...value, qc: { ...value.qc, ...patch } });
-  const setSensor = (key: keyof SensorOrientation, sign: 1 | -1) =>
-    onChange({ ...value, sensorOrientation: { ...value.sensorOrientation, [key]: sign } });
+  const patchBha = (idx: number, patch: Partial<BHAConfig>) => {
+    const next = value.bhaConfigs.map((b, i) => (i === idx ? { ...b, ...patch } : b));
+    let merged: AppSettings = { ...value, bhaConfigs: next };
+    if (idx === 0) {
+      merged = {
+        ...merged,
+        bitLeadM: next[0]?.bitLeadM ?? merged.bitLeadM,
+        sensorOrientation: next[0] ? { ...next[0].sensorOrientation } : merged.sensorOrientation
+      };
+    }
+    onChange(merged);
+  };
+  const addBha = () => {
+    const last = value.bhaConfigs[value.bhaConfigs.length - 1];
+    const base: BHAConfig = last ?? {
+      id: newBhaId(),
+      name: "BHA 1",
+      bitLeadM: 0,
+      gammaLeadM: 0,
+      toolMode: "flow-on",
+      sensorOrientation: { ...value.sensorOrientation },
+      startMode: "datetime",
+      startDateTime: undefined,
+      startSidetrackNumber: 0
+    };
+    const added: BHAConfig = {
+      ...base,
+      id: newBhaId(),
+      name: `BHA ${value.bhaConfigs.length + 1}`,
+      startMode: "datetime",
+      startDateTime: undefined,
+      startSidetrackNumber: 0
+    };
+    onChange({ ...value, bhaConfigs: [...value.bhaConfigs, added] });
+    setBhaTab(value.bhaConfigs.length);
+  };
+  const removeBha = (idx: number) => {
+    if (value.bhaConfigs.length <= 1) return;
+    const next = value.bhaConfigs.filter((_, i) => i !== idx);
+    const merged: AppSettings = {
+      ...value,
+      bhaConfigs: next,
+      bitLeadM: next[0]?.bitLeadM ?? value.bitLeadM,
+      sensorOrientation: next[0] ? { ...next[0].sensorOrientation } : value.sensorOrientation
+    };
+    onChange(merged);
+    setBhaTab(Math.min(idx, next.length - 1));
+  };
   const setWitsMerge = (patch: Partial<AppSettings["witsMerge"]>) =>
     onChange({ ...value, witsMerge: { ...value.witsMerge, ...patch } });
   const witsInternalFields = [...new Set(value.witsMappings.map((m) => m.internalField))].sort();
@@ -95,8 +158,12 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
               <input value={value.bridgeUrl} onChange={(e) => set("bridgeUrl", e.target.value)} />
             </label>
             <label>
-              Bit Lead (m)
-              <input type="number" value={value.bitLeadM} onChange={(e) => set("bitLeadM", Number(e.target.value))} />
+              Bit Lead (m) BHA 1
+              <input
+                type="number"
+                value={value.bitLeadM}
+                onChange={(e) => onChange(updateFirstBhaBitLead(Number(e.target.value), value))}
+              />
             </label>
             <label>
               VSA (deg)
@@ -230,21 +297,164 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
 
         <div className="settings-section">
           <h3>Survey Settings</h3>
-          <h4>Sensor Orientation</h4>
-          <p className="mapping-help">Sign multiplier applied to raw sensor readings before MWD calculation.</p>
-          <div className="sensor-grid">
-            {sensorAxes.map((axis) => (
-              <label key={axis.key}>
-                {axis.label}
-                <select
-                  value={value.sensorOrientation[axis.key]}
-                  onChange={(e) => setSensor(axis.key, Number(e.target.value) as 1 | -1)}
-                >
-                  <option value={1}>+1</option>
-                  <option value={-1}>-1</option>
-                </select>
-              </label>
+          <h4>BHA Configuration</h4>
+          <p className="mapping-help">Each BHA defines bit/gamma lead, tool mode for survey depth, start interval, and sensor signs.</p>
+          <div className="settings-bha-tabs">
+            {bhaList.map((b, i) => (
+              <button
+                key={b.id}
+                type="button"
+                className={i === bhaTab ? "bha-tab active" : "bha-tab"}
+                onClick={() => setBhaTab(i)}
+              >
+                {b.name || `BHA ${i + 1}`}
+              </button>
             ))}
+            <button type="button" className="bha-tab-add" onClick={addBha}>
+              + Add BHA
+            </button>
+          </div>
+          {bhaList.length > 0 && bhaTab >= 0 && bhaTab < bhaList.length ? (
+            <div className="settings-bha-panel">
+              <div className="settings-grid">
+                <label>
+                  Name
+                  <input
+                    value={bhaList[bhaTab].name}
+                    onChange={(e) => patchBha(bhaTab, { name: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Bit lead (m)
+                  <input
+                    type="number"
+                    value={bhaList[bhaTab].bitLeadM}
+                    onChange={(e) => patchBha(bhaTab, { bitLeadM: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Gamma lead (m)
+                  <input
+                    type="number"
+                    value={bhaList[bhaTab].gammaLeadM}
+                    onChange={(e) => patchBha(bhaTab, { gammaLeadM: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Tool mode
+                  <select
+                    value={bhaList[bhaTab].toolMode}
+                    onChange={(e) => patchBha(bhaTab, { toolMode: e.target.value as ToolMode })}
+                  >
+                    <option value="flow-on">Flow-on</option>
+                    <option value="flow-off">Flow-off</option>
+                    <option value="em">EM</option>
+                  </select>
+                </label>
+                <label>
+                  BHA start
+                  <select
+                    value={bhaList[bhaTab].startMode}
+                    onChange={(e) =>
+                      patchBha(bhaTab, { startMode: e.target.value === "sidetrack" ? "sidetrack" : "datetime" })
+                    }
+                  >
+                    <option value="datetime">Datetime</option>
+                    <option value="sidetrack">Sidetrack number</option>
+                  </select>
+                </label>
+                {bhaList[bhaTab].startMode === "datetime" ? (
+                  <label>
+                    Start datetime (ISO)
+                    <input
+                      value={bhaList[bhaTab].startDateTime ?? ""}
+                      onChange={(e) => patchBha(bhaTab, { startDateTime: e.target.value || undefined })}
+                      placeholder="e.g. 2025-03-15T12:00:00"
+                    />
+                  </label>
+                ) : (
+                  <label>
+                    Sidetrack ID
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={bhaList[bhaTab].startSidetrackNumber ?? 0}
+                      onChange={(e) => patchBha(bhaTab, { startSidetrackNumber: Number(e.target.value) })}
+                    />
+                  </label>
+                )}
+                {value.bhaConfigs.length > 1 ? (
+                  <label className="settings-bha-remove-wrap">
+                    <button type="button" className="bha-remove" onClick={() => removeBha(bhaTab)}>
+                      Remove this BHA
+                    </button>
+                  </label>
+                ) : null}
+              </div>
+              <h4>Sensor orientation (this BHA)</h4>
+              <p className="mapping-help">Applied to raw G/B vectors before MWD when this BHA is active (single-BHA matches legacy).</p>
+              <div className="sensor-grid">
+                {sensorAxes.map((axis) => (
+                  <label key={axis.key}>
+                    {axis.label}
+                    <select
+                      value={bhaList[bhaTab].sensorOrientation[axis.key]}
+                      onChange={(e) =>
+                        patchBha(bhaTab, {
+                          sensorOrientation: {
+                            ...bhaList[bhaTab].sensorOrientation,
+                            [axis.key]: Number(e.target.value) as 1 | -1
+                          }
+                        })
+                      }
+                    >
+                      <option value={1}>+1</option>
+                      <option value={-1}>-1</option>
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          <h4>Flow-off / pump detection</h4>
+          <div className="settings-grid">
+            <label>
+              Max flow-off lookback (min)
+              <input
+                type="number"
+                min={0}
+                value={value.surveyDepth.maxFlowOffLookbackMinutes}
+                onChange={(e) =>
+                  onChange({
+                    ...value,
+                    surveyDepth: { ...value.surveyDepth, maxFlowOffLookbackMinutes: Number(e.target.value) }
+                  })
+                }
+              />
+            </label>
+            <label>
+              Pump on (LPM)
+              <input
+                type="number"
+                min={0}
+                value={value.surveyDepth.pumpOnLpm}
+                onChange={(e) =>
+                  onChange({ ...value, surveyDepth: { ...value.surveyDepth, pumpOnLpm: Number(e.target.value) } })
+                }
+              />
+            </label>
+            <label>
+              Pump off (LPM)
+              <input
+                type="number"
+                min={0}
+                value={value.surveyDepth.pumpOffLpm}
+                onChange={(e) =>
+                  onChange({ ...value, surveyDepth: { ...value.surveyDepth, pumpOffLpm: Number(e.target.value) } })
+                }
+              />
+            </label>
           </div>
           <h4>Survey QC</h4>
           <div className="settings-grid">
