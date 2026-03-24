@@ -1,5 +1,7 @@
 import type { AppSettings } from "../data/types";
 
+const defaultBhaId = "bha-default-1";
+
 export const defaultSettings: AppSettings = {
   mode: "csv_replay",
   rpcTarget: "127.0.0.1:9280",
@@ -43,6 +45,31 @@ export const defaultSettings: AppSettings = {
     bxSign: 1,
     bySign: 1,
     bzSign: 1
+  },
+  bhaConfigs: [
+    {
+      id: defaultBhaId,
+      name: "BHA 1",
+      bitLeadM: 0,
+      gammaLeadM: 0,
+      toolMode: "flow-on",
+      sensorOrientation: {
+        gxSign: -1,
+        gySign: -1,
+        gzSign: 1,
+        bxSign: 1,
+        bySign: 1,
+        bzSign: 1
+      },
+      startMode: "datetime",
+      startDateTime: undefined,
+      startSidetrackNumber: 0
+    }
+  ],
+  surveyDepth: {
+    maxFlowOffLookbackMinutes: 8,
+    pumpOnLpm: 200,
+    pumpOffLpm: 180
   },
   qc: {
     gravToleranceMg: 3,

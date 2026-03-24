@@ -1,4 +1,13 @@
-import type { AppSettings, ComputedRow, RawRow } from "../data/types";
+import type { AppSettings, ComputedRow, RawRow, SensorOrientation } from "../data/types";
+import {
+  bhaForRowIndex,
+  buildPumpFlowDerivedStates,
+  gammaMdFromSurveyMd,
+  legacyBhaConfigsFromSettings,
+  resolveSurveyDepthM,
+  sortBHAsByStartRow,
+  type BHAWithStartRow
+} from "./bhaSurvey";
 import { computeMwdBatch, recalcChainFromAnchor } from "./bridgeClient";
 import { degToRad, radToDeg, NANOTESLA_PER_GAUSS } from "./units";
 
@@ -304,68 +313,25 @@ function isSurveyStateAllowed(state: ComputedRow["rigState"]): boolean {
   return state !== "TRIPPING" && state !== "OUT_OF_HOLE";
 }
 
-export async function processRows(settings: AppSettings, rows: RawRow[]): Promise<ProcessResult> {
-  const errors: string[] = [];
-  const gravUnit = settings.qc.gravInputUnit;
+function bootstrapBitLeadM(settings: AppSettings): number {
+  const first = settings.bhaConfigs[0];
+  if (first) return first.bitLeadM;
+  return settings.bitLeadM;
+}
+
+async function computeSurveysFromPreparedRows(
+  settings: AppSettings,
+  out: ComputedRow[],
+  errors: string[],
+  sensorOrientationForRow: (rowIdx: number) => SensorOrientation = () => settings.sensorOrientation
+): Promise<void> {
   const expectedGravMg = settings.qc.expectedGravMg;
   /** Same unit as SUCOP limits: nanotesla. Mag Input Unit applies only to raw Bx,By,Bz columns. */
   const expectedMagNt = settings.geomagnetic.bTotal;
   const expectedDipDeg = settings.geomagnetic.dipAngleDeg;
   const enableRawSensorSurveys = settings.enableRawSensorSurveys !== false;
   const enableFallbackSurveys = settings.enableFallbackSurveys !== false;
-  const out: ComputedRow[] = rows.map((row) => ({
-    ...row,
-    md: row.bitDepthM === null ? null : row.bitDepthM - settings.bitLeadM,
-    cl: null,
-    surveySkipped: true,
-    skipReason: "no_candidate",
-    surveySource: "none",
-    surveyAccepted: false,
-    isProjection: false,
-    sidetrackId: 0,
-    tieOnRowIdx: null,
-    parentSidetrackId: null,
-    kickoffMd: null,
-    isSidetrackKickoff: false,
-    gravTotalMg: null,
-    magTotalNt: null,
-    dipDeg: null,
-    qcDebug: null,
-    sucopAllow: null,
-    sucopState: null,
-    sucopMode: null,
-    sucopObservability: null,
-    sucopPredictedAxialNt: null,
-    sucopTotalFieldErrorNt: null,
-    sucopAxialFieldErrorNt: null,
-    sucopReasonCodes: null,
-    sucopDisagreesLegacy: null,
-    sucopBzCorrApplied: null,
-    incComputedDeg: null,
-    aziComputedDeg: null,
-    tfComputedDeg: null,
-    tvd: null,
-    ns: null,
-    ew: null,
-    vsec: null,
-    rigState: "OTHER",
-    rigSubState: "UNKNOWN",
-    rigStateCode: 99,
-    rigStateConfidence: 0,
-    rigStateReason: "not_classified"
-  }));
 
-  for (let i = 0; i < out.length; i += 1) {
-    const prev = i > 0 ? out[i - 1] : null;
-    const rig = classifyRigState(out[i], prev);
-    out[i].rigState = rig.state;
-    out[i].rigSubState = rig.subState;
-    out[i].rigStateCode = rig.code;
-    out[i].rigStateConfidence = rig.confidence;
-    out[i].rigStateReason = rig.reason;
-  }
-
-  const so = settings.sensorOrientation;
   const rawPresentRows = new Set<number>();
   const rawCandidates: Array<{ idx: number; gx: number; gy: number; gz: number; bx: number; by: number; bz: number }> = [];
   for (let i = 0; i < out.length; i += 1) {
@@ -373,6 +339,7 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
     if (row.gx === null || row.gy === null || row.gz === null || row.bx === null || row.by === null || row.bz === null) continue;
     rawPresentRows.add(i);
 
+    const so = sensorOrientationForRow(i);
     const rawGx = row.gx! * so.gxSign;
     const rawGy = row.gy! * so.gySign;
     const rawGz = row.gz! * so.gzSign;
@@ -477,7 +444,7 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
         const solved = batch.results[i];
         if (!solved || batch.errors[i]) {
           if (batch.errors[i]) {
-            errors.push(`row ${rows[rawCandidates[i].idx].rowIndex}: mwd ${batch.errors[i]}`);
+            errors.push(`row ${out[rawCandidates[i].idx].rowIndex}: mwd ${batch.errors[i]}`);
           }
           continue;
         }
@@ -495,7 +462,7 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
         targetRow.sucopDisagreesLegacy = solved.gate.disagreesLegacy;
         targetRow.sucopBzCorrApplied = solved.bzCorrApplied;
         if (gate?.disagreesLegacy) {
-          errors.push(`row ${rows[rawCandidates[i].idx].rowIndex}: sucop_gate_disagrees_legacy mode=${gate.mode}`);
+          errors.push(`row ${out[rawCandidates[i].idx].rowIndex}: sucop_gate_disagrees_legacy mode=${gate.mode}`);
         }
       }
     } catch (err) {
@@ -872,6 +839,99 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
       lastMdBySidetrack.set(out[i].sidetrackId, md);
     }
   }
+}
 
-  return { rows: out, errors };
+function buildPreparedRows(settings: AppSettings, rows: RawRow[], bitLeadM: number): ComputedRow[] {
+  return rows.map((row) => ({
+    ...row,
+    md: row.bitDepthM === null ? null : row.bitDepthM - bitLeadM,
+    gammaMd: null,
+    bhaId: null,
+    cl: null,
+    surveySkipped: true,
+    skipReason: "no_candidate",
+    surveySource: "none",
+    surveyAccepted: false,
+    isProjection: false,
+    sidetrackId: 0,
+    tieOnRowIdx: null,
+    parentSidetrackId: null,
+    kickoffMd: null,
+    isSidetrackKickoff: false,
+    gravTotalMg: null,
+    magTotalNt: null,
+    dipDeg: null,
+    qcDebug: null,
+    sucopAllow: null,
+    sucopState: null,
+    sucopMode: null,
+    sucopObservability: null,
+    sucopPredictedAxialNt: null,
+    sucopTotalFieldErrorNt: null,
+    sucopAxialFieldErrorNt: null,
+    sucopReasonCodes: null,
+    sucopDisagreesLegacy: null,
+    sucopBzCorrApplied: null,
+    incComputedDeg: null,
+    aziComputedDeg: null,
+    tfComputedDeg: null,
+    tvd: null,
+    ns: null,
+    ew: null,
+    vsec: null,
+    rigState: "OTHER",
+    rigSubState: "UNKNOWN",
+    rigStateCode: 99,
+    rigStateConfidence: 0,
+    rigStateReason: "not_classified"
+  }));
+}
+
+function classifyRigStates(out: ComputedRow[]): void {
+  for (let i = 0; i < out.length; i += 1) {
+    const prev = i > 0 ? out[i - 1] : null;
+    const rig = classifyRigState(out[i], prev);
+    out[i].rigState = rig.state;
+    out[i].rigSubState = rig.subState;
+    out[i].rigStateCode = rig.code;
+    out[i].rigStateConfidence = rig.confidence;
+    out[i].rigStateReason = rig.reason;
+  }
+}
+
+export async function processRows(settings: AppSettings, rows: RawRow[]): Promise<ProcessResult> {
+  const errors: string[] = [];
+  const bitLeadBootstrap = bootstrapBitLeadM(settings);
+  const pass1 = buildPreparedRows(settings, rows, bitLeadBootstrap);
+  classifyRigStates(pass1);
+  const pass1Errors: string[] = [];
+  await computeSurveysFromPreparedRows(settings, pass1, pass1Errors);
+
+  const bhaList = settings.bhaConfigs.length > 0 ? settings.bhaConfigs : legacyBhaConfigsFromSettings(settings);
+  const sortedBhas = sortBHAsByStartRow(bhaList, pass1);
+  const pumpDerived = buildPumpFlowDerivedStates(rows, settings.surveyDepth);
+
+  const pass2 = buildPreparedRows(settings, rows, bitLeadBootstrap);
+  classifyRigStates(pass2);
+  for (let i = 0; i < pass2.length; i += 1) {
+    pass2[i].sidetrackId = pass1[i].sidetrackId;
+  }
+
+  const bhaByRowIdx: (BHAWithStartRow | undefined)[] = [];
+  for (let i = 0; i < pass2.length; i += 1) {
+    const bha = bhaForRowIndex(sortedBhas, i);
+    if (!bha) continue;
+    bhaByRowIdx[i] = bha;
+    pass2[i].bhaId = bha.id;
+    pass2[i].md = resolveSurveyDepthM(i, pass2, bha, settings, pumpDerived);
+    pass2[i].gammaMd = gammaMdFromSurveyMd(pass2[i].md, bha);
+  }
+
+  const soForRow = (rowIdx: number): SensorOrientation => {
+    const b = bhaByRowIdx[rowIdx];
+    return b?.sensorOrientation ?? settings.sensorOrientation;
+  };
+
+  await computeSurveysFromPreparedRows(settings, pass2, errors, soForRow);
+  return { rows: pass2, errors };
 }

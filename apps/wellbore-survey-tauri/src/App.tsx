@@ -41,6 +41,8 @@ const SURVEY_COLUMNS: GridColumn[] = [
   { key: "rowIndex", label: "Row" },
   { key: "holeDepthM", label: "Hole Depth (m)" },
   { key: "md", label: "MD (m)" },
+  { key: "gammaMd", label: "Gamma MD (m)" },
+  { key: "bhaId", label: "BHA" },
   { key: "cl", label: "CL (m)" },
   { key: "rigState", label: "Rig State" },
   { key: "rigSubState", label: "Rig SubState" },

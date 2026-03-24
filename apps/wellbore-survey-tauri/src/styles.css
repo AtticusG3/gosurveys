@@ -133,6 +133,54 @@ header {
   gap: 6px;
 }
 
+.settings-bha-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0 10px;
+}
+
+.settings-bha-tabs .bha-tab {
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  background: #171f2c;
+  color: #8899b5;
+  border: 1px solid #2d3a52;
+}
+
+.settings-bha-tabs .bha-tab.active {
+  background: #1e2a3e;
+  color: #dde6f6;
+  border-color: #3d5270;
+}
+
+.settings-bha-tabs .bha-tab-add {
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  background: #0c1118;
+  color: #7c94b8;
+  border: 1px dashed #2d3a52;
+}
+
+.settings-bha-panel {
+  margin-bottom: 10px;
+}
+
+.settings-bha-remove-wrap {
+  grid-column: 1 / -1;
+}
+
+.bha-remove {
+  margin-top: 4px;
+  align-self: flex-start;
+  color: #e8a0a0;
+  border-color: #5a3030;
+}
+
 .checkbox-label {
   flex-direction: row;
   align-items: center;

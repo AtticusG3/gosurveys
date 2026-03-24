@@ -68,6 +68,34 @@ export interface SensorOrientation {
   bzSign: 1 | -1;
 }
 
+/** Tool telemetry mode for survey station depth (replaces a single global flow on/off assumption). */
+export type ToolMode = "flow-on" | "flow-off" | "em";
+
+export type BHAStartMode = "datetime" | "sidetrack";
+
+export interface BHAConfig {
+  id: string;
+  name: string;
+  bitLeadM: number;
+  gammaLeadM: number;
+  toolMode: ToolMode;
+  sensorOrientation: SensorOrientation;
+  startMode: BHAStartMode;
+  /** ISO or parseable date-time string; used when startMode is datetime */
+  startDateTime?: string;
+  /** Sidetrack id (0 = main bore) when startMode is sidetrack */
+  startSidetrackNumber?: number;
+}
+
+/** Global options for flow-off lookback and pump-derived flow detection (hysteresis). */
+export interface SurveyDepthSettings {
+  maxFlowOffLookbackMinutes: number;
+  /** Flow rate (LPM) at or above this value turns pumps "on". */
+  pumpOnLpm: number;
+  /** Flow rate (LPM) at or below this value turns pumps "off" when previously on (must be <= pumpOnLpm). */
+  pumpOffLpm: number;
+}
+
 /** g = 1g, mps2 = m/s^2, milli-g = MWD convention 1000 = 1g */
 export type GravInputUnit = "g" | "mps2" | "milli-g";
 export type MagInputUnit = "gauss" | "uT" | "nT";
@@ -107,13 +135,20 @@ export interface AppSettings {
   mode: Mode;
   rpcTarget: string;
   bridgeUrl: string;
+  /**
+   * Legacy single-BHA bit lead (m). When bhaConfigs has one entry, kept in sync with that entry's bitLeadM for compatibility.
+   */
   bitLeadM: number;
   vsaDeg: number;
   enableRawSensorSurveys: boolean;
   enableFallbackSurveys: boolean;
   anchor: AnchorStation;
   geomagnetic: GeomagneticSettings;
+  /** Legacy default sensor orientation; used when bhaConfigs is missing in stored settings. */
   sensorOrientation: SensorOrientation;
+  /** At least one BHA; intervals are [start, next start). */
+  bhaConfigs: BHAConfig[];
+  surveyDepth: SurveyDepthSettings;
   qc: QcSettings;
   csvMapping: ColumnMapping;
   csvSentinels: number[];
@@ -172,6 +207,10 @@ export type RigSubState =
 
 export interface ComputedRow extends RawRow {
   md: number | null;
+  /** Resolved gamma sensor MD (survey MD minus gamma lead) when md is known. */
+  gammaMd: number | null;
+  /** BHA applied to this row after interval resolution. */
+  bhaId: string | null;
   /** Course length from previous computed station in this sidetrack. */
   cl: number | null;
   surveySkipped: boolean;

@@ -1,4 +1,4 @@
-import type { AppSettings } from "../data/types";
+import type { AppSettings, BHAConfig, SurveyDepthSettings } from "../data/types";
 import { defaultSettings } from "./defaults";
 
 const SETTINGS_KEY = "wellbore-survey-mvp-settings-v1";
@@ -22,6 +22,46 @@ export function loadSettings(): AppSettings {
       )
     ];
 
+    const parsedBha = Array.isArray(parsed.bhaConfigs) ? (parsed.bhaConfigs as Partial<BHAConfig>[]) : [];
+    const legacySo = { ...defaultSettings.sensorOrientation, ...(parsed.sensorOrientation ?? {}) };
+    const legacyBitLead = Number.isFinite(parsed.bitLeadM) ? Number(parsed.bitLeadM) : defaultSettings.bitLeadM;
+    const mergedBha: BHAConfig[] =
+      parsedBha.length > 0
+        ? parsedBha.map((b, i) => {
+            const def = defaultSettings.bhaConfigs[Math.min(i, defaultSettings.bhaConfigs.length - 1)];
+            return {
+              id: typeof b.id === "string" && b.id.trim() !== "" ? b.id : def.id,
+              name: typeof b.name === "string" && b.name.trim() !== "" ? b.name : `BHA ${i + 1}`,
+              bitLeadM: Number.isFinite(b.bitLeadM) ? Number(b.bitLeadM) : def.bitLeadM,
+              gammaLeadM: Number.isFinite(b.gammaLeadM) ? Number(b.gammaLeadM) : def.gammaLeadM,
+              toolMode:
+                b.toolMode === "flow-off" || b.toolMode === "em" || b.toolMode === "flow-on" ? b.toolMode : def.toolMode,
+              sensorOrientation: {
+                ...defaultSettings.sensorOrientation,
+                ...(b.sensorOrientation ?? {})
+              },
+              startMode: b.startMode === "sidetrack" ? "sidetrack" : "datetime",
+              startDateTime: typeof b.startDateTime === "string" ? b.startDateTime : undefined,
+              startSidetrackNumber: Number.isFinite(b.startSidetrackNumber) ? Number(b.startSidetrackNumber) : def.startSidetrackNumber
+            };
+          })
+        : [{ ...defaultSettings.bhaConfigs[0], bitLeadM: legacyBitLead, sensorOrientation: { ...legacySo } }];
+
+    const parsedSurveyDepth = parsed.surveyDepth as Partial<SurveyDepthSettings> | undefined;
+    const mergedSurveyDepth: SurveyDepthSettings = {
+      ...defaultSettings.surveyDepth,
+      ...(parsedSurveyDepth ?? {}),
+      maxFlowOffLookbackMinutes: Number.isFinite(parsedSurveyDepth?.maxFlowOffLookbackMinutes)
+        ? Number(parsedSurveyDepth!.maxFlowOffLookbackMinutes)
+        : defaultSettings.surveyDepth.maxFlowOffLookbackMinutes,
+      pumpOnLpm: Number.isFinite(parsedSurveyDepth?.pumpOnLpm)
+        ? Number(parsedSurveyDepth!.pumpOnLpm)
+        : defaultSettings.surveyDepth.pumpOnLpm,
+      pumpOffLpm: Number.isFinite(parsedSurveyDepth?.pumpOffLpm)
+        ? Number(parsedSurveyDepth!.pumpOffLpm)
+        : defaultSettings.surveyDepth.pumpOffLpm
+    };
+
     const merged: AppSettings = {
       ...defaultSettings,
       ...parsed,
@@ -35,6 +75,8 @@ export function loadSettings(): AppSettings {
         }
       },
       sensorOrientation: { ...defaultSettings.sensorOrientation, ...(parsed.sensorOrientation ?? {}) },
+      bhaConfigs: mergedBha,
+      surveyDepth: mergedSurveyDepth,
       qc: { ...defaultSettings.qc, ...(parsed.qc ?? {}) },
       csvMapping: { ...defaultSettings.csvMapping, ...(parsed.csvMapping ?? {}) },
       witsMappings: mergedWitsMappings,
@@ -57,6 +99,11 @@ export function loadSettings(): AppSettings {
     if (merged.qc.expectedGravMg > 10000) {
       merged.qc.expectedGravMg = merged.qc.expectedGravMg / 980.665;
       merged.qc.gravToleranceMg = Math.max(0.5, merged.qc.gravToleranceMg / 980.665);
+    }
+    const firstBha = merged.bhaConfigs[0];
+    if (firstBha) {
+      merged.bitLeadM = firstBha.bitLeadM;
+      merged.sensorOrientation = { ...firstBha.sensorOrientation };
     }
     return merged;
   } catch {
