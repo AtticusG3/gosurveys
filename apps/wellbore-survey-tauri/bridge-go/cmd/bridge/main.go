@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/rpc"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kevynwatkins/gosurveys/rpcsrv"
@@ -26,24 +28,65 @@ type surveyBackend interface {
 
 type rpcBackend struct {
 	target string
+	mu     sync.Mutex
+	client *rpc.Client
+}
+
+// dialLocked requires b.mu held. Reuses one TCP connection to the RPC server so large
+// mwd-batch loops do not open tens of thousands of short-lived sockets (Windows can hit
+// ephemeral port exhaustion / WSAEADDRINUSE on connectex).
+func (b *rpcBackend) dialLocked() error {
+	if b.client != nil {
+		return nil
+	}
+	c, err := rpc.Dial("tcp", b.target)
+	if err != nil {
+		return err
+	}
+	b.client = c
+	return nil
+}
+
+func (b *rpcBackend) closeClientLocked() {
+	if b.client != nil {
+		_ = b.client.Close()
+		b.client = nil
+	}
+}
+
+// callLocked runs one RPC on the shared client. net/rpc Client is not safe for concurrent
+// calls; the mutex serializes all RPC from this bridge process (acceptable vs dial storm).
+func (b *rpcBackend) callLocked(serviceMethod string, args any, reply any) error {
+	if err := b.dialLocked(); err != nil {
+		return err
+	}
+	err := b.client.Call(serviceMethod, args, reply)
+	if err == nil {
+		return nil
+	}
+	// Application errors from the service are returned as rpc.ServerError; keep connection.
+	var srvErr rpc.ServerError
+	if errors.As(err, &srvErr) {
+		return err
+	}
+	// Transport / codec failure: drop client and retry dial + call once.
+	b.closeClientLocked()
+	if dialErr := b.dialLocked(); dialErr != nil {
+		return errors.Join(err, dialErr)
+	}
+	return b.client.Call(serviceMethod, args, reply)
 }
 
 func (b *rpcBackend) MWDStation(args *rpcsrv.MWDArgs, reply *rpcsrv.MWDReply) error {
-	c, err := rpc.Dial("tcp", b.target)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	return c.Call("WellboreSurvey.MWDStation", args, reply)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.callLocked("WellboreSurvey.MWDStation", args, reply)
 }
 
 func (b *rpcBackend) RecalcChain(args *rpcsrv.RecalcChainArgs, reply *rpcsrv.RecalcChainReply) error {
-	c, err := rpc.Dial("tcp", b.target)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	return c.Call("WellboreSurvey.RecalcChain", args, reply)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.callLocked("WellboreSurvey.RecalcChain", args, reply)
 }
 
 func withCORS(next http.Handler) http.Handler {

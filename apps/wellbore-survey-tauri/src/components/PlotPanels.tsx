@@ -29,8 +29,12 @@ type DatasetDef = {
   borderColor: string;
   backgroundColor: string;
   pointRadius: number;
+  pointHoverRadius?: number;
+  pointHitRadius?: number;
   borderWidth: number;
   showLine: boolean;
+  /** 0 = straight segments; >0 = smooth spline (Chart.js weighted cubic). */
+  tension?: number;
   borderDash?: number[];
   order: number;
 };
@@ -138,9 +142,12 @@ export function PlotPanels({ rows }: Props): JSX.Element {
           data: survV,
           borderColor: surveyColor,
           backgroundColor: surveyColor,
-          pointRadius: 2.25,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          pointHitRadius: 8,
           borderWidth: 2,
           showLine: true,
+          tension: 0.4,
           order: 1
         });
         hds.push({
@@ -148,9 +155,12 @@ export function PlotPanels({ rows }: Props): JSX.Element {
           data: survH,
           borderColor: surveyColor,
           backgroundColor: surveyColor,
-          pointRadius: 2.25,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          pointHitRadius: 8,
           borderWidth: 2,
           showLine: true,
+          tension: 0.4,
           order: 1
         });
       }

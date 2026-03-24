@@ -78,6 +78,8 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
   const setAnchor = (patch: Partial<AppSettings["anchor"]>) => onChange({ ...value, anchor: { ...value.anchor, ...patch } });
   const setGeo = (patch: Partial<AppSettings["geomagnetic"]>) => onChange({ ...value, geomagnetic: { ...value.geomagnetic, ...patch } });
   const setQc = (patch: Partial<AppSettings["qc"]>) => onChange({ ...value, qc: { ...value.qc, ...patch } });
+  const setNearBitProjection = (patch: Partial<AppSettings["nearBitProjection"]>) =>
+    onChange({ ...value, nearBitProjection: { ...value.nearBitProjection, ...patch } });
   const patchBha = (idx: number, patch: Partial<BHAConfig>) => {
     const next = value.bhaConfigs.map((b, i) => (i === idx ? { ...b, ...patch } : b));
     let merged: AppSettings = { ...value, bhaConfigs: next };
@@ -184,6 +186,77 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
                 onChange={(e) => set("enableFallbackSurveys", e.target.checked)}
               />
               Enable Fallback Surveys
+            </label>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={value.nearBitProjection.enabled}
+                onChange={(e) => setNearBitProjection({ enabled: e.target.checked })}
+              />
+              Enable Near-Bit Projection
+            </label>
+            <label>
+              Toolface Switch To GTF (deg)
+              <input
+                type="number"
+                step="0.1"
+                value={value.nearBitProjection.toolfaceSwitchToGtfIncDeg}
+                onChange={(e) => setNearBitProjection({ toolfaceSwitchToGtfIncDeg: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Toolface Switch To MTF (deg)
+              <input
+                type="number"
+                step="0.1"
+                value={value.nearBitProjection.toolfaceSwitchToMtfIncDeg}
+                onChange={(e) => setNearBitProjection({ toolfaceSwitchToMtfIncDeg: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Default Slide DLS (deg/30m)
+              <input
+                type="number"
+                step="0.1"
+                value={value.nearBitProjection.defaultSlideDlsDegPer30m}
+                onChange={(e) => setNearBitProjection({ defaultSlideDlsDegPer30m: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Max Rotary Build (deg/30m)
+              <input
+                type="number"
+                step="0.1"
+                value={value.nearBitProjection.maxRotaryBuildDegPer30m}
+                onChange={(e) => setNearBitProjection({ maxRotaryBuildDegPer30m: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Max Rotary Turn (deg/30m)
+              <input
+                type="number"
+                step="0.1"
+                value={value.nearBitProjection.maxRotaryTurnDegPer30m}
+                onChange={(e) => setNearBitProjection({ maxRotaryTurnDegPer30m: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Max NBInc Rate (deg/30m)
+              <input
+                type="number"
+                step="0.1"
+                value={value.nearBitProjection.maxNearBitIncRateDegPer30m}
+                onChange={(e) => setNearBitProjection({ maxNearBitIncRateDegPer30m: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Max Near-Bit Lead (m)
+              <input
+                type="number"
+                step="0.1"
+                value={value.nearBitProjection.maxNearBitToBitM}
+                onChange={(e) => setNearBitProjection({ maxNearBitToBitM: Number(e.target.value) })}
+              />
             </label>
           </div>
           <h4>Anchor Station</h4>

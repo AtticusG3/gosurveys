@@ -30,6 +30,7 @@ function row(partial: Partial<RawRow> & Pick<RawRow, "rowIndex">): RawRow {
     incDeg: partial.incDeg ?? null,
     aziDeg: partial.aziDeg ?? null,
     toolfaceDeg: partial.toolfaceDeg ?? null,
+    nearBitIncDeg: partial.nearBitIncDeg ?? null,
     source: partial.source ?? "csv"
   };
 }

@@ -140,5 +140,15 @@ export const defaultSettings: AppSettings = {
       { internalField: "by", maxWaitSec: 12 },
       { internalField: "bz", maxWaitSec: 12 }
     ]
+  },
+  nearBitProjection: {
+    enabled: true,
+    toolfaceSwitchToGtfIncDeg: 6,
+    toolfaceSwitchToMtfIncDeg: 4,
+    defaultSlideDlsDegPer30m: 0.5,
+    maxRotaryBuildDegPer30m: 6,
+    maxRotaryTurnDegPer30m: 8,
+    maxNearBitIncRateDegPer30m: 20,
+    maxNearBitToBitM: 5
   }
 };

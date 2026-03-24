@@ -9,11 +9,48 @@ import {
   type BHAWithStartRow
 } from "./bhaSurvey";
 import { computeMwdBatch, recalcChainFromAnchor } from "./bridgeClient";
+import {
+  impliedDlsDegPer30mBetweenStations,
+  normalizeToolfaceDeg,
+  projectNearBitToBit,
+  resolveSlideDlsForNearBitProjection,
+  solveIntermediateStationAtMd
+} from "./deadReckoning";
 import { degToRad, radToDeg, NANOTESLA_PER_GAUSS } from "./units";
+import { doglegAngleRad, projectTangentFromSurvey } from "./minimumCurvature";
+import { buildRecalcLevels, serializeSidetrackTopology } from "./recalcLevels";
 
 export interface ProcessResult {
   rows: ComputedRow[];
   errors: string[];
+}
+
+/** Max concurrent recalc-chain HTTP calls per topological level. */
+const RECALC_PARALLEL_LIMIT = 12;
+
+async function mapWithConcurrency<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let i = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = i++;
+      if (idx >= items.length) break;
+      await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+}
+
+export interface ComputeSurveysOptions {
+  /** Pass2: parallel recalc only when this equals the current discovery topology signature. */
+  matchTopologySignature?: string;
+  /** When true, always use sequential recalc (tests / debugging). */
+  forceSequentialRecalc?: boolean;
+}
+
+export interface ProcessRowsOptions {
+  /** When true, sidetrack recalc always runs sequentially (for tests). */
+  forceSequentialRecalc?: boolean;
 }
 
 interface SurveyCandidate {
@@ -45,6 +82,21 @@ interface SolvedSurvey {
   vsec: number;
 }
 
+interface RotaryTendency {
+  buildDegPer30m: number;
+  turnDegPer30m: number;
+}
+
+interface InclinationFrameHysteresis {
+  toGtfDeg: number;
+  toMtfDeg: number;
+}
+
+interface NearBitSample {
+  incDeg: number;
+  sensorMd: number;
+}
+
 interface RigStateDecision {
   state: ComputedRow["rigState"];
   subState: ComputedRow["rigSubState"];
@@ -64,6 +116,20 @@ function aziDiffDeg(a: number, b: number): number {
   return Math.min(da, 360 - da);
 }
 
+function signedAziDeltaDeg(a: number, b: number): number {
+  let d = normalizeAziDeg(b) - normalizeAziDeg(a);
+  while (d > 180) d -= 360;
+  while (d <= -180) d += 360;
+  return d;
+}
+
+function clampAbs(value: number, absLimit: number): number {
+  if (absLimit <= 0) return 0;
+  if (value > absLimit) return absLimit;
+  if (value < -absLimit) return -absLimit;
+  return value;
+}
+
 const STANDARD_GRAVITY_MPS2 = 9.80665;
 const MILLIG_PER_G = 1000;
 const SIDETRACK_MIN_DOGLEG_DEG = 1.0;
@@ -80,7 +146,13 @@ const ROP_DRILLING_M_PER_HR = 0.25;
 const DEPTH_MOVE_M = 0.15;
 const ON_BOTTOM_MARGIN_M = 1.5;
 const OUT_OF_HOLE_DEPTH_M = 3;
+/** Match survey dead-reckoning RPM band (see classifyRigState rotary threshold). */
+const DEAD_RECKON_ROTATE_RPM_BELOW = RPM_ROTATING;
+const DEAD_RECKON_ROTATE_RPM_ABOVE = RPM_ROTARY_DRILLING;
 const TORQUE_ON_BOTTOM = 1;
+const ROTARY_TENDENCY_MIN_DELTA_MD_M = 0.5;
+const ROTARY_TENDENCY_MAX_DELTA_MD_M = 40;
+const NEARBIT_INC_NEW_SAMPLE_EPS_DEG = 1e-3;
 
 interface ProbeDivergence {
   mdDelta: number;
@@ -185,27 +257,86 @@ function toGauss(value: number, unit: AppSettings["qc"]["magInputUnit"]): number
   return value;
 }
 
-function projectFromSurvey(base: SolvedSurvey, md: number, vsaDeg: number): Pick<ComputedRow, "tvd" | "ns" | "ew" | "vsec"> {
-  const deltaMd = md - base.md;
-  if (deltaMd <= 0) {
-    return { tvd: base.tvd, ns: base.ns, ew: base.ew, vsec: base.vsec };
+function rowHasNearBitIncAndToolface(row: ComputedRow): boolean {
+  return (
+    row.nearBitIncDeg !== null &&
+    row.toolfaceDeg !== null &&
+    Number.isFinite(row.nearBitIncDeg) &&
+    Number.isFinite(row.toolfaceDeg)
+  );
+}
+
+function resolveNearBitToBitM(row: ComputedRow): number | null {
+  if (row.bitDepthM === null || row.md === null) return null;
+  const d = row.bitDepthM - row.md;
+  if (!Number.isFinite(d) || d <= 0) return null;
+  return d;
+}
+
+function updateRollingSlideDls(
+  rollingBySidetrack: Map<number, number>,
+  sidetrackId: number,
+  prev: SolvedSurvey | undefined,
+  next: SolvedSurvey
+): void {
+  if (!prev) return;
+  if (!(next.md > prev.md)) return;
+  const observed = impliedDlsDegPer30mBetweenStations(prev, next);
+  if (!Number.isFinite(observed) || observed <= 0) return;
+  const prevRolling = rollingBySidetrack.get(sidetrackId);
+  if (prevRolling === undefined) {
+    rollingBySidetrack.set(sidetrackId, observed);
+    return;
   }
+  // EMA on observed survey-to-survey DLS to keep the fallback stable but responsive.
+  const alpha = 0.3;
+  rollingBySidetrack.set(sidetrackId, prevRolling * (1 - alpha) + observed * alpha);
+}
 
-  const inc = degToRad(base.incDeg);
-  const azi = degToRad(base.aziDeg);
-  const vsa = degToRad(vsaDeg);
+function updateRollingRotaryTendency(
+  rollingBySidetrack: Map<number, RotaryTendency>,
+  sidetrackId: number,
+  prev: SolvedSurvey | undefined,
+  next: SolvedSurvey,
+  maxBuildDegPer30m: number,
+  maxTurnDegPer30m: number
+): void {
+  if (!prev) return;
+  if (!(next.md > prev.md)) return;
+  const dMd = next.md - prev.md;
+  if (dMd < ROTARY_TENDENCY_MIN_DELTA_MD_M || dMd > ROTARY_TENDENCY_MAX_DELTA_MD_M) return;
+  const observedBuild = ((next.incDeg - prev.incDeg) / dMd) * 30;
+  const observedTurn = (signedAziDeltaDeg(prev.aziDeg, next.aziDeg) / dMd) * 30;
+  if (!Number.isFinite(observedBuild) || !Number.isFinite(observedTurn)) return;
+  const boundedBuild = clampAbs(observedBuild, maxBuildDegPer30m);
+  const boundedTurn = clampAbs(observedTurn, maxTurnDegPer30m);
+  const prevRolling = rollingBySidetrack.get(sidetrackId);
+  if (!prevRolling) {
+    rollingBySidetrack.set(sidetrackId, {
+      buildDegPer30m: boundedBuild,
+      turnDegPer30m: boundedTurn
+    });
+    return;
+  }
+  const alpha = 0.25;
+  rollingBySidetrack.set(sidetrackId, {
+    buildDegPer30m: clampAbs(prevRolling.buildDegPer30m * (1 - alpha) + boundedBuild * alpha, maxBuildDegPer30m),
+    turnDegPer30m: clampAbs(prevRolling.turnDegPer30m * (1 - alpha) + boundedTurn * alpha, maxTurnDegPer30m)
+  });
+}
 
-  const dTvd = deltaMd * Math.cos(inc);
-  const dNs = deltaMd * Math.sin(inc) * Math.cos(azi);
-  const dEw = deltaMd * Math.sin(inc) * Math.sin(azi);
-  const dVsec = dNs * Math.cos(vsa) + dEw * Math.sin(vsa);
-
-  return {
-    tvd: base.tvd + dTvd,
-    ns: base.ns + dNs,
-    ew: base.ew + dEw,
-    vsec: base.vsec + dVsec
-  };
+function inferredToolfaceFrame(
+  prevSurveyIncDeg: number,
+  thresholds: InclinationFrameHysteresis,
+  lastFrame: "GTF" | "MTF" | undefined
+): "GTF" | "MTF" {
+  if (lastFrame === "GTF") {
+    return prevSurveyIncDeg <= thresholds.toMtfDeg ? "MTF" : "GTF";
+  }
+  if (lastFrame === "MTF") {
+    return prevSurveyIncDeg >= thresholds.toGtfDeg ? "GTF" : "MTF";
+  }
+  return prevSurveyIncDeg >= thresholds.toGtfDeg ? "GTF" : "MTF";
 }
 
 function clamp01(v: number): number {
@@ -323,8 +454,9 @@ async function computeSurveysFromPreparedRows(
   settings: AppSettings,
   out: ComputedRow[],
   errors: string[],
-  sensorOrientationForRow: (rowIdx: number) => SensorOrientation = () => settings.sensorOrientation
-): Promise<void> {
+  sensorOrientationForRow: (rowIdx: number) => SensorOrientation = () => settings.sensorOrientation,
+  options?: ComputeSurveysOptions
+): Promise<{ topologySignature: string }> {
   const expectedGravMg = settings.qc.expectedGravMg;
   /** Same unit as SUCOP limits: nanotesla. Mag Input Unit applies only to raw Bx,By,Bz columns. */
   const expectedMagNt = settings.geomagnetic.bTotal;
@@ -685,11 +817,19 @@ async function computeSurveysFromPreparedRows(
     }
   }
 
+  const topologySignature = serializeSidetrackTopology(sidetrackMeta, sidetrackSurveys);
+  const levels = buildRecalcLevels(out, sidetrackMeta, sidetrackSurveys);
+  const topologyMatchesPass =
+    options?.matchTopologySignature === undefined || options.matchTopologySignature === topologySignature;
+  const useParallelRecalc =
+    levels !== null && topologyMatchesPass && !options?.forceSequentialRecalc;
+
   const solvedByRow = new Map<number, SolvedSurvey>();
   const sortedSidetrackIds = [...sidetrackSurveys.keys()].sort((a, b) => a - b);
-  for (const sidetrackId of sortedSidetrackIds) {
+
+  const processOneSidetrack = async (sidetrackId: number): Promise<void> => {
     const surveys = sidetrackSurveys.get(sidetrackId) ?? [];
-    if (surveys.length === 0) continue;
+    if (surveys.length === 0) return;
 
     let anchor = {
       md: settings.anchor.md,
@@ -743,18 +883,18 @@ async function computeSurveysFromPreparedRows(
       }
     }
     if (hasNonIncreasingMd) {
-      continue;
+      return;
     }
     if (surveys[0].md <= anchor.md) {
       errors.push(
         `sidetrack_${sidetrackId}_first_survey_not_after_anchor first_row_idx=${surveys[0].rowIdx} first_md=${surveys[0].md.toFixed(3)} anchor_md=${anchor.md.toFixed(3)}`
       );
-      continue;
+      return;
     }
 
     if (bridgeUnavailable) {
       errors.push(`sidetrack_${sidetrackId} skipped bridge unavailable`);
-      continue;
+      return;
     }
 
     try {
@@ -794,11 +934,34 @@ async function computeSurveysFromPreparedRows(
     } catch (err) {
       errors.push(`sidetrack_${sidetrackId}_recalc ${String(err)}`);
     }
+  };
+
+  if (useParallelRecalc && levels !== null) {
+    for (const level of levels) {
+      await mapWithConcurrency(level, RECALC_PARALLEL_LIMIT, (sidetrackId) => processOneSidetrack(sidetrackId));
+    }
+  } else {
+    for (const sidetrackId of sortedSidetrackIds) {
+      await processOneSidetrack(sidetrackId);
+    }
   }
 
-  // Fill coordinates: accepted surveys use solved coordinates; non-survey rows are projections from last accepted survey in same sidetrack.
+  // Fill coordinates: accepted surveys use solved coordinates; non-survey rows project live from rolling known states.
   const lastSolvedBySidetrack = new Map<number, SolvedSurvey>();
+  const lastProjectionBaseBySidetrack = new Map<number, SolvedSurvey>();
+  const lastBitProjectionBySidetrack = new Map<number, SolvedSurvey>();
+  const lastAcceptedNearBitBySidetrack = new Map<number, NearBitSample>();
+  const rollingSlideDlsBySidetrack = new Map<number, number>();
+  const rollingRotaryBySidetrack = new Map<number, RotaryTendency>();
+  const lastToolfaceFrameBySidetrack = new Map<number, "GTF" | "MTF">();
   const lastMdBySidetrack = new Map<number, number>();
+  const frameThresholds: InclinationFrameHysteresis = {
+    toGtfDeg: settings.nearBitProjection.toolfaceSwitchToGtfIncDeg,
+    toMtfDeg: Math.min(
+      settings.nearBitProjection.toolfaceSwitchToMtfIncDeg,
+      settings.nearBitProjection.toolfaceSwitchToGtfIncDeg
+    )
+  };
   lastMdBySidetrack.set(0, settings.anchor.md);
   for (const [sidetrackId, meta] of sidetrackMeta.entries()) {
     if (sidetrackId === 0 || meta.tieOnRowIdx === null) continue;
@@ -810,6 +973,15 @@ async function computeSurveysFromPreparedRows(
   for (let i = 0; i < out.length; i += 1) {
     const solved = solvedByRow.get(i);
     if (solved) {
+      updateRollingSlideDls(rollingSlideDlsBySidetrack, out[i].sidetrackId, lastSolvedBySidetrack.get(out[i].sidetrackId), solved);
+      updateRollingRotaryTendency(
+        rollingRotaryBySidetrack,
+        out[i].sidetrackId,
+        lastBitProjectionBySidetrack.get(out[i].sidetrackId) ?? lastProjectionBaseBySidetrack.get(out[i].sidetrackId),
+        solved,
+        settings.nearBitProjection.maxRotaryBuildDegPer30m,
+        settings.nearBitProjection.maxRotaryTurnDegPer30m
+      );
       out[i].incComputedDeg = solved.incDeg;
       out[i].aziComputedDeg = solved.aziDeg;
       out[i].tvd = solved.tvd;
@@ -820,25 +992,136 @@ async function computeSurveysFromPreparedRows(
       out[i].cl = prevMd !== undefined && solved.md >= prevMd ? solved.md - prevMd : null;
       lastMdBySidetrack.set(out[i].sidetrackId, solved.md);
       lastSolvedBySidetrack.set(out[i].sidetrackId, solved);
+      lastProjectionBaseBySidetrack.set(out[i].sidetrackId, solved);
+      lastBitProjectionBySidetrack.set(out[i].sidetrackId, solved);
       continue;
     }
 
     const md = out[i].md;
-    const base = lastSolvedBySidetrack.get(out[i].sidetrackId);
-    if (md !== null && base && md >= base.md && out[i].rigState === "DRILLING") {
-      const p = projectFromSurvey(base, md, settings.vsaDeg);
-      out[i].tvd = p.tvd;
-      out[i].ns = p.ns;
-      out[i].ew = p.ew;
-      out[i].vsec = p.vsec;
-      out[i].incComputedDeg = base.incDeg;
-      out[i].aziComputedDeg = base.aziDeg;
-      out[i].isProjection = true;
-      const prevMd = lastMdBySidetrack.get(out[i].sidetrackId);
-      out[i].cl = prevMd !== undefined ? md - prevMd : null;
-      lastMdBySidetrack.set(out[i].sidetrackId, md);
+    const base = lastProjectionBaseBySidetrack.get(out[i].sidetrackId) ?? lastSolvedBySidetrack.get(out[i].sidetrackId);
+    if (md !== null && base && out[i].rigState === "DRILLING") {
+      const nearBitInc = out[i].nearBitIncDeg;
+      const prevNearBit = lastAcceptedNearBitBySidetrack.get(out[i].sidetrackId);
+      const nearBitToBitM = resolveNearBitToBitM(out[i]);
+      const bitMd = out[i].bitDepthM;
+      const sensorMd = bitMd !== null && nearBitToBitM !== null ? bitMd - nearBitToBitM : null;
+      const hasNearBitValue = nearBitInc !== null && Number.isFinite(nearBitInc);
+      const hasNewNearBitInc =
+        hasNearBitValue &&
+        (prevNearBit === undefined || Math.abs(nearBitInc - prevNearBit.incDeg) > NEARBIT_INC_NEW_SAMPLE_EPS_DEG);
+      const nearBitRateOk = (() => {
+        if (!hasNearBitValue) return false;
+        if (!hasNewNearBitInc) return true;
+        if (!prevNearBit) return true;
+        if (sensorMd === null || sensorMd <= prevNearBit.sensorMd) return false;
+        const rate = (Math.abs(nearBitInc - prevNearBit.incDeg) / (sensorMd - prevNearBit.sensorMd)) * 30;
+        return Number.isFinite(rate) && rate <= settings.nearBitProjection.maxNearBitIncRateDegPer30m;
+      })();
+      const nearBitEligible =
+        settings.nearBitProjection.enabled &&
+        hasNewNearBitInc &&
+        nearBitRateOk &&
+        rowHasNearBitIncAndToolface(out[i]) &&
+        nearBitToBitM !== null &&
+        nearBitToBitM <= settings.nearBitProjection.maxNearBitToBitM &&
+        bitMd !== null &&
+        bitMd > md &&
+        sensorMd !== null &&
+        sensorMd >= base.md;
+
+      if (nearBitEligible) {
+        const sensorStation = solveIntermediateStationAtMd(
+          base,
+          sensorMd,
+          settings.vsaDeg
+        );
+        const dlsSlide = resolveSlideDlsForNearBitProjection(
+          sensorStation,
+          bitMd!,
+          out[i].nearBitIncDeg!,
+          rollingSlideDlsBySidetrack.get(out[i].sidetrackId) ?? settings.nearBitProjection.defaultSlideDlsDegPer30m
+        );
+        const prevSurveyIncDeg = lastSolvedBySidetrack.get(out[i].sidetrackId)?.incDeg ?? base.incDeg;
+        const toolfaceFrame = inferredToolfaceFrame(
+          prevSurveyIncDeg,
+          frameThresholds,
+          lastToolfaceFrameBySidetrack.get(out[i].sidetrackId)
+        );
+        lastToolfaceFrameBySidetrack.set(out[i].sidetrackId, toolfaceFrame);
+        const rotary = rollingRotaryBySidetrack.get(out[i].sidetrackId);
+        const normalizedTfDeg = normalizeToolfaceDeg(out[i].toolfaceDeg!, toolfaceFrame);
+        const p = projectNearBitToBit(sensorStation, bitMd!, settings.vsaDeg, {
+          nearBitIncDeg: out[i].nearBitIncDeg!,
+          toolfaceDeg: out[i].toolfaceDeg!,
+          rpm: out[i].rpm,
+          dlsSlideDegPer30m: dlsSlide,
+          nearBitToBitM: nearBitToBitM!,
+          toolfaceFrame,
+          holdAziDeg: base.aziDeg,
+          rotaryBuildDegPer30m: clampAbs(rotary?.buildDegPer30m ?? 0, settings.nearBitProjection.maxRotaryBuildDegPer30m),
+          rotaryTurnDegPer30m: clampAbs(rotary?.turnDegPer30m ?? 0, settings.nearBitProjection.maxRotaryTurnDegPer30m),
+          rotateRpmBelow: DEAD_RECKON_ROTATE_RPM_BELOW,
+          rotateRpmAbove: DEAD_RECKON_ROTATE_RPM_ABOVE
+        });
+        out[i].tvd = p.tvd;
+        out[i].ns = p.ns;
+        out[i].ew = p.ew;
+        out[i].vsec = p.vsec;
+        out[i].incComputedDeg = p.incDeg;
+        out[i].aziComputedDeg = p.aziDeg;
+        out[i].projFrameUsed = toolfaceFrame;
+        out[i].projToolfaceUsedDeg = normalizedTfDeg;
+        const beta = doglegAngleRad(
+          degToRad(sensorStation.incDeg),
+          degToRad(sensorStation.aziDeg),
+          degToRad(p.incDeg),
+          degToRad(p.aziDeg)
+        );
+        out[i].projDlsDegPer30m = bitMd! > sensorStation.md ? radToDeg(beta) * (30 / (bitMd! - sensorStation.md)) : 0;
+        const wb = projectTangentFromSurvey(base, bitMd!, settings.vsaDeg);
+        out[i].deltaTvdWellboreM = p.tvd - wb.tvd;
+        out[i].deltaNsWellboreM = p.ns - wb.ns;
+        out[i].deltaEwWellboreM = p.ew - wb.ew;
+        out[i].deltaVsecWellboreM = p.vsec - wb.vsec;
+        lastAcceptedNearBitBySidetrack.set(out[i].sidetrackId, { incDeg: nearBitInc!, sensorMd: sensorMd! });
+        out[i].isProjection = true;
+        const prevMd = lastMdBySidetrack.get(out[i].sidetrackId);
+        out[i].cl = prevMd !== undefined ? md - prevMd : null;
+        lastMdBySidetrack.set(out[i].sidetrackId, md);
+        const projectedSensorBase: SolvedSurvey = {
+          rowIdx: out[i].rowIndex,
+          md: sensorMd!,
+          incDeg: sensorStation.incDeg,
+          aziDeg: sensorStation.aziDeg,
+          tvd: sensorStation.tvd,
+          ns: sensorStation.ns,
+          ew: sensorStation.ew,
+          vsec: sensorStation.vsec
+        };
+        const projectedBitBase: SolvedSurvey = {
+          rowIdx: out[i].rowIndex,
+          md: bitMd!,
+          incDeg: p.incDeg,
+          aziDeg: p.aziDeg,
+          tvd: p.tvd,
+          ns: p.ns,
+          ew: p.ew,
+          vsec: p.vsec
+        };
+        updateRollingRotaryTendency(
+          rollingRotaryBySidetrack,
+          out[i].sidetrackId,
+          lastBitProjectionBySidetrack.get(out[i].sidetrackId) ?? base,
+          projectedBitBase,
+          settings.nearBitProjection.maxRotaryBuildDegPer30m,
+          settings.nearBitProjection.maxRotaryTurnDegPer30m
+        );
+        lastProjectionBaseBySidetrack.set(out[i].sidetrackId, projectedSensorBase);
+        lastBitProjectionBySidetrack.set(out[i].sidetrackId, projectedBitBase);
+      }
     }
   }
+  return { topologySignature };
 }
 
 function buildPreparedRows(settings: AppSettings, rows: RawRow[], bitLeadM: number): ComputedRow[] {
@@ -875,6 +1158,13 @@ function buildPreparedRows(settings: AppSettings, rows: RawRow[], bitLeadM: numb
     incComputedDeg: null,
     aziComputedDeg: null,
     tfComputedDeg: null,
+    projFrameUsed: null,
+    projToolfaceUsedDeg: null,
+    projDlsDegPer30m: null,
+    deltaTvdWellboreM: null,
+    deltaNsWellboreM: null,
+    deltaEwWellboreM: null,
+    deltaVsecWellboreM: null,
     tvd: null,
     ns: null,
     ew: null,
@@ -899,13 +1189,19 @@ function classifyRigStates(out: ComputedRow[]): void {
   }
 }
 
-export async function processRows(settings: AppSettings, rows: RawRow[]): Promise<ProcessResult> {
+export async function processRows(
+  settings: AppSettings,
+  rows: RawRow[],
+  opts?: ProcessRowsOptions
+): Promise<ProcessResult> {
   const errors: string[] = [];
   const bitLeadBootstrap = bootstrapBitLeadM(settings);
   const pass1 = buildPreparedRows(settings, rows, bitLeadBootstrap);
   classifyRigStates(pass1);
   const pass1Errors: string[] = [];
-  await computeSurveysFromPreparedRows(settings, pass1, pass1Errors);
+  const { topologySignature: topologyPass1 } = await computeSurveysFromPreparedRows(settings, pass1, pass1Errors, undefined, {
+    forceSequentialRecalc: opts?.forceSequentialRecalc
+  });
 
   const bhaList = settings.bhaConfigs.length > 0 ? settings.bhaConfigs : legacyBhaConfigsFromSettings(settings);
   const sortedBhas = sortBHAsByStartRow(bhaList, pass1);
@@ -932,6 +1228,9 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
     return b?.sensorOrientation ?? settings.sensorOrientation;
   };
 
-  await computeSurveysFromPreparedRows(settings, pass2, errors, soForRow);
+  await computeSurveysFromPreparedRows(settings, pass2, errors, soForRow, {
+    matchTopologySignature: topologyPass1,
+    forceSequentialRecalc: opts?.forceSequentialRecalc
+  });
   return { rows: pass2, errors };
 }

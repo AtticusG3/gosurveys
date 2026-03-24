@@ -50,6 +50,7 @@ const surveyRows: RawRow[] = Array.from({ length: 5000 }, (_, i) => ({
   incDeg: 10,
   aziDeg: 20,
   toolfaceDeg: null,
+  nearBitIncDeg: null,
   source: "csv" as const
 }));
 

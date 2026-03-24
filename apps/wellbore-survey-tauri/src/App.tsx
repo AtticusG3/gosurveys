@@ -12,8 +12,10 @@ import { PlotPanels } from "./components/PlotPanels";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { StatusPanel } from "./components/StatusPanel";
 import { SidetrackLineageDiagram } from "./components/SidetrackLineageDiagram";
+import { BlockingOverlay, HeaderWorkBadge } from "./components/WorkIndicator";
 import { loadSettings, saveSettings } from "./settings/store";
-import type { ComputedRow, RawRow, WitsRecord } from "./data/types";
+import type { AppSettings, ComputedRow, RawRow, WitsRecord } from "./data/types";
+import { legacyBhaConfigsFromSettings } from "./compute/bhaSurvey";
 import { mapWitsFrameToRow } from "./data/wits";
 import { buildWitsMergePolicy, WitsFrameMergeCache } from "./data/witsMerge";
 
@@ -84,6 +86,13 @@ const PROJECTION_COLUMNS: GridColumn[] = [
   { key: "ns", label: "NS (m)" },
   { key: "ew", label: "EW (m)" },
   { key: "vsec", label: "VSEC (m)" },
+  { key: "projFrameUsed", label: "Frame Used" },
+  { key: "projToolfaceUsedDeg", label: "TF Used (deg)" },
+  { key: "projDlsDegPer30m", label: "Proj DLS (deg/30m)" },
+  { key: "deltaTvdWellboreM", label: "dTVD vs WB (m)" },
+  { key: "deltaNsWellboreM", label: "dNS vs WB (m)" },
+  { key: "deltaEwWellboreM", label: "dEW vs WB (m)" },
+  { key: "deltaVsecWellboreM", label: "dVSEC vs WB (m)" },
   { key: "ropMPerHr", label: "ROP (m/hr)" },
   { key: "rpm", label: "RPM" },
   { key: "rigState", label: "Rig State" },
@@ -94,6 +103,8 @@ const PROJECTION_COLUMNS: GridColumn[] = [
 interface SidetrackSummaryRow {
   sidetrackId: number;
   parentSidetrackId: number | null;
+  bhaName: string;
+  bitLeadM: number | null;
   startDate: string;
   endDate: string;
   startHdM: number | null;
@@ -101,6 +112,15 @@ interface SidetrackSummaryRow {
   tieOnTvd: number | null;
   tieOnVsec: number | null;
   lengthM: number | null;
+}
+
+function bhaNameAndBitLead(settings: AppSettings, bhaId: string | null): { name: string; bitLeadM: number | null } {
+  const list = settings.bhaConfigs.length > 0 ? settings.bhaConfigs : legacyBhaConfigsFromSettings(settings);
+  if (bhaId === null) {
+    return { name: "-", bitLeadM: null };
+  }
+  const b = list.find((x) => x.id === bhaId);
+  return { name: b?.name ?? bhaId, bitLeadM: b != null ? b.bitLeadM : null };
 }
 
 function finiteNumber(value: number | null | undefined): number | null {
@@ -134,6 +154,8 @@ export default function App(): JSX.Element {
   const witsMergePolicyRef = useRef(JSON.stringify(buildWitsMergePolicy(settings)));
   const settingsRef = useRef(settings);
   const csvFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [blockingMessage, setBlockingMessage] = useState<string | null>(null);
+  const [surveyCalcDepth, setSurveyCalcDepth] = useState(0);
 
   const pushError = (message: string): void => {
     setErrors((prev) => [...prev, message].slice(-100));
@@ -175,10 +197,18 @@ export default function App(): JSX.Element {
             witsIndexRef.current += 1;
             nextRaw.push(row);
           }
-          void processRows(settingsRef.current, nextRaw).then((result) => {
-            setRows(result.rows);
-            setErrors((old) => [...old, ...result.errors].slice(-100));
-          });
+          setSurveyCalcDepth((n) => n + 1);
+          void processRows(settingsRef.current, nextRaw)
+            .then((result) => {
+              setRows(result.rows);
+              setErrors((old) => [...old, ...result.errors].slice(-100));
+            })
+            .catch((err) => {
+              setErrors((prev) => [...prev, `survey_recalc_failed ${String(err)}`].slice(-100));
+            })
+            .finally(() => {
+              setSurveyCalcDepth((n) => Math.max(0, n - 1));
+            });
           return nextRaw;
         });
       };
@@ -310,10 +340,13 @@ export default function App(): JSX.Element {
       const tieOnTvd = finiteNumber(tieOn?.tvd);
       const tieOnVsec = finiteNumber(tieOn?.vsec);
       const lengthM = startHdM !== null && finishHdM !== null ? finishHdM - startHdM : null;
+      const { name: bhaName, bitLeadM } = bhaNameAndBitLead(settings, kickoffRow.bhaId);
 
       out.push({
         sidetrackId,
         parentSidetrackId: kickoffRow.parentSidetrackId,
+        bhaName,
+        bitLeadM,
         startDate: firstRow.timestamp || "-",
         endDate: lastRow.timestamp || "-",
         startHdM,
@@ -326,15 +359,55 @@ export default function App(): JSX.Element {
 
     out.sort((a, b) => a.sidetrackId - b.sidetrackId);
     return out;
-  }, [visibleRows, rows]);
+  }, [visibleRows, rows, settings]);
 
   const processCsvText = async (text: string): Promise<void> => {
-    const parsed = parseCsvToRows(text, settings.csvMapping, settings.csvSentinels);
-    setRawRows(parsed);
-    const result = await processRows(settings, parsed);
-    setRows(result.rows);
-    setErrors(result.errors);
-    setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
+    setBlockingMessage("Parsing CSV...");
+    try {
+      const parsed = parseCsvToRows(text, settings.csvMapping, settings.csvSentinels);
+      setRawRows(parsed);
+      setBlockingMessage("Calculating surveys...");
+      const result = await processRows(settings, parsed);
+      setRows(result.rows);
+      setErrors(result.errors);
+      setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
+    } finally {
+      setBlockingMessage(null);
+    }
+  };
+
+  const handleFlushData = (): void => {
+    if (witsFlushTimer.current !== null) {
+      window.clearTimeout(witsFlushTimer.current);
+      witsFlushTimer.current = null;
+    }
+    setPlaying(false);
+    setCurrent(0);
+    setRawRows([]);
+    setRows([]);
+    setErrors([]);
+    witsIndexRef.current = 0;
+    const policy = buildWitsMergePolicy(settingsRef.current);
+    witsMergeCacheRef.current = new WitsFrameMergeCache(policy);
+    witsMergePolicyRef.current = JSON.stringify(policy);
+    setActiveSurveySidetrackId(null);
+  };
+
+  const handleRecalc = async (): Promise<void> => {
+    if (rawRows.length === 0) {
+      return;
+    }
+    setBlockingMessage("Calculating surveys...");
+    try {
+      const result = await processRows(settings, rawRows);
+      setRows(result.rows);
+      setErrors(result.errors);
+      setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
+    } catch (err) {
+      pushError(`recalc_failed ${String(err)}`);
+    } finally {
+      setBlockingMessage(null);
+    }
   };
 
   const handleLoadCsv = async (): Promise<void> => {
@@ -344,13 +417,21 @@ export default function App(): JSX.Element {
         if (!path || typeof path !== "string") {
           return;
         }
-        const text = await invoke<string>("read_text_file", { path });
+        setBlockingMessage("Reading file...");
+        let text: string;
+        try {
+          text = await invoke<string>("read_text_file", { path });
+        } catch (readErr) {
+          setBlockingMessage(null);
+          throw readErr;
+        }
         await processCsvText(text);
         return;
       }
       csvFileInputRef.current?.click();
     } catch (err) {
       pushError(`load_csv_failed ${String(err)}`);
+      setBlockingMessage(null);
     }
   };
 
@@ -387,10 +468,18 @@ export default function App(): JSX.Element {
       return;
     }
     try {
-      const text = await file.text();
+      setBlockingMessage("Reading file...");
+      let text: string;
+      try {
+        text = await file.text();
+      } catch (readErr) {
+        setBlockingMessage(null);
+        throw readErr;
+      }
       await processCsvText(text);
     } catch (err) {
       pushError(`read_csv_file_failed ${String(err)}`);
+      setBlockingMessage(null);
     } finally {
       event.target.value = "";
     }
@@ -399,13 +488,30 @@ export default function App(): JSX.Element {
   return (
     <main>
       <header>
-        <h1>GoSurveys</h1>
+        <div className="header-left">
+          <h1>GoSurveys</h1>
+          <HeaderWorkBadge active={surveyCalcDepth > 0} label="Recalculating surveys..." />
+        </div>
         <div className="actions">
-          <button onClick={() => void handleLoadCsv()}>Load CSV</button>
-          <button onClick={() => void handleStartWits()}>Start WITS</button>
-          <button onClick={() => void handleStopWits()}>Stop WITS</button>
+          <button type="button" disabled={blockingMessage !== null} onClick={() => void handleLoadCsv()}>
+            Load CSV
+          </button>
+          <button
+            type="button"
+            disabled={blockingMessage !== null || surveyCalcDepth > 0 || rawRows.length === 0}
+            onClick={() => void handleRecalc()}
+            title="Recompute all surveys from the loaded raw rows using current settings"
+          >
+            Recalc
+          </button>
+          <button type="button" onClick={handleFlushData} title="Clear loaded rows, computed surveys, and WITS merge buffer">
+            Flush data
+          </button>
+          <button type="button" onClick={() => void handleStartWits()}>Start WITS</button>
+          <button type="button" onClick={() => void handleStopWits()}>Stop WITS</button>
         </div>
       </header>
+      {blockingMessage !== null ? <BlockingOverlay message={blockingMessage} /> : null}
       {!isNativeTauri && (
         <div className="panel">
           Browser mode detected. Run with <code>npm run tauri dev</code> for WITS commands and native dialogs.
@@ -466,6 +572,8 @@ export default function App(): JSX.Element {
                     <tr>
                       <th>ST Name</th>
                       <th>Parent ST</th>
+                      <th>BHA Name</th>
+                      <th>Bit Lead (m)</th>
                       <th>Start Date</th>
                       <th>End Date</th>
                       <th>Start HD (m)</th>
@@ -480,6 +588,8 @@ export default function App(): JSX.Element {
                       <tr key={`sidetrack-summary-${r.sidetrackId}`}>
                         <td>{sidetrackName(r.sidetrackId)}</td>
                         <td>{r.parentSidetrackId === null ? "-" : sidetrackName(r.parentSidetrackId)}</td>
+                        <td>{r.bhaName}</td>
+                        <td>{fmtNum(r.bitLeadM, 2)}</td>
                         <td>{r.startDate}</td>
                         <td>{r.endDate}</td>
                         <td>{fmtNum(r.startHdM, 2)}</td>

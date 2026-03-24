@@ -33,6 +33,7 @@ function makeComputedRows(n: number): ComputedRow[] {
     incDeg: 10,
     aziDeg: 20,
     toolfaceDeg: null,
+    nearBitIncDeg: null,
     source: "csv",
     cl: null,
     surveySkipped: false,

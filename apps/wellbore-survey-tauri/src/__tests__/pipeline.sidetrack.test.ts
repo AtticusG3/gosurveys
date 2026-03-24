@@ -47,6 +47,7 @@ function row(rowIndex: number, md: number, incDeg: number, aziDeg: number): RawR
     incDeg,
     aziDeg,
     toolfaceDeg: null,
+    nearBitIncDeg: null,
     source: "csv"
   };
 }

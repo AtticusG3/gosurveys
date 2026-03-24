@@ -131,6 +131,22 @@ export interface WitsMergeSettings {
   fieldRules: WitsMergeFieldRule[];
 }
 
+export interface NearBitProjectionSettings {
+  enabled: boolean;
+  /** Hysteresis: switch to GTF at/above this inclination. */
+  toolfaceSwitchToGtfIncDeg: number;
+  /** Hysteresis: switch to MTF at/below this inclination. */
+  toolfaceSwitchToMtfIncDeg: number;
+  defaultSlideDlsDegPer30m: number;
+  /** Clamp applied to inferred/used rotary build tendency. */
+  maxRotaryBuildDegPer30m: number;
+  /** Clamp applied to inferred/used rotary turn tendency. */
+  maxRotaryTurnDegPer30m: number;
+  /** Reject near-bit inclination jumps above this apparent rate. */
+  maxNearBitIncRateDegPer30m: number;
+  maxNearBitToBitM: number;
+}
+
 export interface AppSettings {
   mode: Mode;
   rpcTarget: string;
@@ -156,6 +172,7 @@ export interface AppSettings {
   witsPort: number;
   witsMappings: WitsMappingRow[];
   witsMerge: WitsMergeSettings;
+  nearBitProjection: NearBitProjectionSettings;
 }
 
 export interface RawRow {
@@ -179,6 +196,8 @@ export interface RawRow {
   incDeg: number | null;
   aziDeg: number | null;
   toolfaceDeg: number | null;
+  /** Continuous near-bit inclination (degrees), when provided by tool / WITS. */
+  nearBitIncDeg: number | null;
   source: "csv" | "wits";
 }
 
@@ -244,6 +263,17 @@ export interface ComputedRow extends RawRow {
   incComputedDeg: number | null;
   aziComputedDeg: number | null;
   tfComputedDeg: number | null;
+  /** Projection diagnostics: inferred frame used for toolface normalization. */
+  projFrameUsed?: "GTF" | "MTF" | null;
+  /** Projection diagnostics: normalized toolface used by projection math (deg). */
+  projToolfaceUsedDeg?: number | null;
+  /** Projection diagnostics: local projection DLS over near-bit interval (deg/30m). */
+  projDlsDegPer30m?: number | null;
+  /** Projection diagnostics: delta to tangent wellbore reference path at bit MD. */
+  deltaTvdWellboreM?: number | null;
+  deltaNsWellboreM?: number | null;
+  deltaEwWellboreM?: number | null;
+  deltaVsecWellboreM?: number | null;
   tvd: number | null;
   ns: number | null;
   ew: number | null;

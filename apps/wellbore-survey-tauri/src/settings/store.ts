@@ -92,8 +92,44 @@ export function loadSettings(): AppSettings {
               maxWaitSec: Number.isFinite(rule?.maxWaitSec) ? Number(rule.maxWaitSec) : 12
             }))
           : defaultSettings.witsMerge.fieldRules
+      },
+      nearBitProjection: {
+        ...defaultSettings.nearBitProjection,
+        ...(parsed.nearBitProjection ?? {}),
+        enabled:
+          typeof parsed.nearBitProjection?.enabled === "boolean"
+            ? parsed.nearBitProjection.enabled
+            : defaultSettings.nearBitProjection.enabled,
+        toolfaceSwitchToGtfIncDeg: Number.isFinite(parsed.nearBitProjection?.toolfaceSwitchToGtfIncDeg)
+          ? Math.max(0, Number(parsed.nearBitProjection!.toolfaceSwitchToGtfIncDeg))
+          : Number.isFinite((parsed.nearBitProjection as { toolfaceSwitchIncDeg?: number } | undefined)?.toolfaceSwitchIncDeg)
+            ? Math.max(0, Number((parsed.nearBitProjection as { toolfaceSwitchIncDeg?: number }).toolfaceSwitchIncDeg))
+            : defaultSettings.nearBitProjection.toolfaceSwitchToGtfIncDeg,
+        toolfaceSwitchToMtfIncDeg: Number.isFinite(parsed.nearBitProjection?.toolfaceSwitchToMtfIncDeg)
+          ? Math.max(0, Number(parsed.nearBitProjection!.toolfaceSwitchToMtfIncDeg))
+          : Number.isFinite((parsed.nearBitProjection as { toolfaceSwitchIncDeg?: number } | undefined)?.toolfaceSwitchIncDeg)
+            ? Math.max(0, Number((parsed.nearBitProjection as { toolfaceSwitchIncDeg?: number }).toolfaceSwitchIncDeg))
+            : defaultSettings.nearBitProjection.toolfaceSwitchToMtfIncDeg,
+        defaultSlideDlsDegPer30m: Number.isFinite(parsed.nearBitProjection?.defaultSlideDlsDegPer30m)
+          ? Math.max(0, Number(parsed.nearBitProjection!.defaultSlideDlsDegPer30m))
+          : defaultSettings.nearBitProjection.defaultSlideDlsDegPer30m,
+        maxRotaryBuildDegPer30m: Number.isFinite(parsed.nearBitProjection?.maxRotaryBuildDegPer30m)
+          ? Math.max(0, Number(parsed.nearBitProjection!.maxRotaryBuildDegPer30m))
+          : defaultSettings.nearBitProjection.maxRotaryBuildDegPer30m,
+        maxRotaryTurnDegPer30m: Number.isFinite(parsed.nearBitProjection?.maxRotaryTurnDegPer30m)
+          ? Math.max(0, Number(parsed.nearBitProjection!.maxRotaryTurnDegPer30m))
+          : defaultSettings.nearBitProjection.maxRotaryTurnDegPer30m,
+        maxNearBitIncRateDegPer30m: Number.isFinite(parsed.nearBitProjection?.maxNearBitIncRateDegPer30m)
+          ? Math.max(0, Number(parsed.nearBitProjection!.maxNearBitIncRateDegPer30m))
+          : defaultSettings.nearBitProjection.maxNearBitIncRateDegPer30m,
+        maxNearBitToBitM: Number.isFinite(parsed.nearBitProjection?.maxNearBitToBitM)
+          ? Math.max(0, Number(parsed.nearBitProjection!.maxNearBitToBitM))
+          : defaultSettings.nearBitProjection.maxNearBitToBitM
       }
     };
+    if (merged.nearBitProjection.toolfaceSwitchToMtfIncDeg > merged.nearBitProjection.toolfaceSwitchToGtfIncDeg) {
+      merged.nearBitProjection.toolfaceSwitchToMtfIncDeg = merged.nearBitProjection.toolfaceSwitchToGtfIncDeg;
+    }
     // Migration: legacy builds stored expected gravity in mGal.
     // QC now uses milli-g only, so convert obvious legacy values.
     if (merged.qc.expectedGravMg > 10000) {
