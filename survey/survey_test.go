@@ -76,14 +76,3 @@ func TestGravityToolfaceAndIncAziSanity(t *testing.T) {
 		t.Fatalf("vertical hole inc %v", inc)
 	}
 }
-
-func BenchmarkMinimumCurvature(b *testing.B) {
-	md1, md2 := 3500.0, 3600.0
-	i1 := DegToRad(15)
-	a1 := DegToRad(20)
-	i2 := DegToRad(25)
-	a2 := DegToRad(45)
-	for i := 0; i < b.N; i++ {
-		_ = MinimumCurvature(md1, i1, a1, md2, i2, a2)
-	}
-}

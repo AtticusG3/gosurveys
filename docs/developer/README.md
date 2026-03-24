@@ -87,6 +87,31 @@ Recent tests include sidetrack lineage, rig-state/activity gates, and WITS merge
 go test ./...
 ```
 
+## Performance benchmarks
+
+Run the full suite from the repository root:
+
+```text
+bash scripts/bench-performance.sh
+```
+
+That script runs:
+
+- **Go** — `survey` (minimum curvature, plan miss, chain, dead reckoning), `rpcsrv` (MWD + chain + net/rpc round-trip), and the **HTTP bridge** (`apps/wellbore-survey-tauri/bridge-go`) with embedded math (JSON encode/decode included).
+- **TypeScript** — `npm run bench` in `apps/wellbore-survey-tauri` (Vitest `bench`): pipeline end-to-end with mocked bridge, CSV parse, survey skip rules, WITS merge, DataGrid filter/sort.
+- **Rust** — standalone crate `bench/rust-wits-line` (same parse logic as `src-tauri/src/wits/line.rs`); use when the workspace Cargo is new enough to build Tauri.
+
+Individual commands:
+
+```text
+go test -bench=. ./survey/... ./rpcsrv/...
+(cd apps/wellbore-survey-tauri/bridge-go && go test -bench=. ./cmd/bridge/...)
+(cd apps/wellbore-survey-tauri && npm run bench)
+(cd bench/rust-wits-line && cargo run --release)
+```
+
+For before/after comparisons, fix `-count=1`, keep `-benchtime` identical, and run on an idle machine.
+
 ## Coding conventions
 
 Match existing style in each layer (Go `gofmt`, TypeScript/React patterns in the app). Prefer extending `survey` + `rpcsrv` + bridge rather than duplicating math in the UI.

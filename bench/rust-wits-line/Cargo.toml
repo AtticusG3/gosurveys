@@ -1,0 +1,9 @@
+[package]
+name = "rust-wits-line-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "rust-wits-line-bench"
+path = "src/main.rs"

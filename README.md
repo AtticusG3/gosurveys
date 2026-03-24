@@ -38,6 +38,8 @@ The desktop app currently includes:
 
 Module path: `github.com/kevynwatkins/gosurveys` (see `go.mod`).
 
+**Performance benchmarks:** `bash scripts/bench-performance.sh` (see [Developer guide](docs/developer/README.md#performance-benchmarks)).
+
 Developed and maintained by Kevyn Watkins.
 
 ## License
