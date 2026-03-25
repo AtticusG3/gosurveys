@@ -1,0 +1,1942 @@
+
+Canonical Trajectory Projection Definitions
+==========================================
+
+Binding note
+------------
+This file records the locked type system, glossary, ProjectionContext contract, deriveRealtimeSignals contract, and mathematical definitions for the real-time bit projection library/app.
+
+These definitions are intended to be canonical. Future dev briefs, agent prompts, and implementation notes should reference these exact terms and avoid unqualified or ambiguous alternatives.
+
+====================================================================
+1. Canonical Type System and Glossary
+====================================================================
+
+1.1 Authoritative Geometry (Survey-Derived)
+-------------------------------------------
+
+IncSurvey
+Definition:
+  Inclination from accepted minimum curvature survey.
+
+Properties:
+  - stationary measurement
+  - quality-controlled upstream
+  - represents true wellbore inclination at survey station
+  - reference truth for all validation
+
+Usage:
+  - base of all projections
+  - trend calculations
+  - ground truth for backtesting
+
+AziSurvey
+Definition:
+  Azimuth from accepted survey.
+
+PosSurvey
+Definition:
+  3D position (North / East / TVD) derived from surveys.
+
+TangentSurvey
+Definition:
+  Unit vector direction of wellbore at survey station.
+
+1.2 Raw Real-Time Signals (Uninterpreted)
+-----------------------------------------
+
+IncNearBitRaw
+Definition:
+  Inclination measured by near-bit sensor as received from telemetry.
+
+Properties:
+  - includes motor bend + toolface + loading effects
+  - not equal to true well inclination
+  - not spatially at the bit; sensor offset exists
+
+Usage:
+  - input only
+  - never used directly in projection math by default
+
+ToolfaceRaw
+Definition:
+  Instantaneous toolface measurement.
+
+Properties:
+  - noisy
+  - frame-dependent (gravity vs magnetic)
+  - meaningless unless contextualized (slide vs rotate)
+
+DepthBit
+Definition:
+  Measured depth at the bit.
+
+DepthHole
+Definition:
+  Measured depth of hole (may differ from bit depth).
+
+1.3 Derived Real-Time Signals (Interpreted Layer)
+-------------------------------------------------
+
+These are computed in preprocessing. Projection methods consume these, not raw signals.
+
+IncNearBitComp
+Definition:
+  Compensated estimate of inclination derived from IncNearBitRaw.
+
+Model:
+  IncNearBitComp = f(IncNearBitRaw, ToolfaceRaw, BHA, context)
+
+Properties:
+  - heuristic
+  - continuous estimate
+  - may be biased but smoother than raw
+
+Usage:
+  - optional input to continuous projection
+  - never treated as authoritative
+
+IncNearBitDelta
+Definition:
+  Change in near-bit inclination over a stabilized slide interval.
+
+Model:
+  IncNearBitDelta = Inc_end - Inc_start
+
+Where:
+  - both values are taken from stable slide regime only
+
+Properties:
+  - bias largely cancels
+  - represents observed response, not absolute state
+
+CurvatureObserved
+Definition:
+  Estimated curvature magnitude derived from IncNearBitDelta.
+
+Model:
+  CurvatureObserved ≈ ΔInc / ΔMD
+
+Units:
+  - deg/30m, or an internally consistent equivalent
+
+Usage:
+  - primary input for slide dead reckoning
+
+ToolfaceAvg
+Definition:
+  Average toolface over a stabilized interval.
+
+Properties:
+  - must exclude transients
+  - represents direction of curvature vector
+
+SlideInterval
+Definition:
+  A bounded interval where:
+  - toolface stable
+  - on-bottom
+  - drilling (not rotating)
+  - conditions steady
+
+Contains:
+  - samples
+  - start/end indices
+  - derived metrics
+
+AdvanceMD
+Definition:
+  Distance drilled since last authoritative survey.
+
+Model:
+  AdvanceMD = DepthBit_now - DepthBit_at_last_survey
+
+Critical:
+  - must be corrected for sensor offsets and timing as semantics are refined
+
+1.4 Projection-Level Quantities
+-------------------------------
+
+CurvatureVector
+Definition:
+  3D curvature representation.
+
+Model:
+  CurvatureVector = magnitude * direction
+
+Where:
+  - magnitude = DLS / curvature estimate
+  - direction = derived from ToolfaceAvg in local frame
+
+ProjectionState
+Definition:
+  Estimated bit state at projected position.
+
+Fields:
+  - IncProj
+  - AziProj
+  - PosProj
+  - MDProj
+
+ProjectionConfidence
+Definition:
+  Qualitative reliability classification.
+
+Values:
+  - HIGH
+  - MEDIUM
+  - LOW
+  - FALLBACK
+
+ProjectionAssumptions
+Definition:
+  Explicit list of assumptions used by projection method.
+
+1.5 Strict Naming Rules (Non-Negotiable)
+----------------------------------------
+
+Forbidden terms in code or prompts:
+  - inclination
+  - near-bit inclination
+  - current inc
+  - true inc
+
+Required:
+  Every inclination reference must be one of:
+  - IncSurvey
+  - IncNearBitRaw
+  - IncNearBitComp
+  - IncNearBitDelta
+  - IncProj
+
+1.6 Conceptual Separation
+-------------------------
+
+Layer: Survey
+Meaning: IncSurvey
+Trust level: High (truth)
+
+Layer: Raw RT
+Meaning: IncNearBitRaw
+Trust level: Low
+
+Layer: Derived RT
+Meaning: IncNearBitComp, IncNearBitDelta
+Trust level: Medium
+
+Layer: Projection
+Meaning: IncProj
+Trust level: Conditional
+
+====================================================================
+2. Type-Level and Developer Prompt Constraint Block
+====================================================================
+
+Type System Constraint (MANDATORY):
+
+All trajectory calculations must use the following canonical types:
+
+- IncSurvey: authoritative inclination from accepted surveys
+- IncNearBitRaw: raw near-bit measurement (never used directly)
+- IncNearBitComp: compensated near-bit inclination (heuristic)
+- IncNearBitDelta: inclination change over stabilized slide interval
+- CurvatureObserved: derived curvature magnitude from IncNearBitDelta
+- ToolfaceAvg: average toolface over stabilized interval
+- AdvanceMD: drilled distance since last survey
+- CurvatureVector: 3D curvature representation
+- IncProj: projected inclination
+
+Unqualified terms like “inclination” or “near-bit inc” are forbidden.
+
+All projection methods must:
+1. Explicitly declare which types they consume.
+2. Never mix survey-derived and real-time-derived values without naming distinction.
+3. Emit projection outputs with confidence and assumptions.
+
+====================================================================
+3. ProjectionContext Contract
+====================================================================
+
+3.1 Design Intent
+-----------------
+
+ProjectionContext is the single frozen input object passed into a projection method.
+
+A projection method must not:
+- reach into external stores
+- infer missing meanings from loosely named fields
+- consume raw signals when a derived typed signal exists
+- mutate shared state
+
+It should receive one explicit context object and return one explicit result.
+
+3.2 TypeScript Spec
+-------------------
+
+```ts
+type Brand<T, B extends string> = T & { readonly __brand: B };
+
+type Degrees = Brand<number, "Degrees">;
+type Metres = Brand<number, "Metres">;
+type UnixMs = Brand<number, "UnixMs">;
+type DegPer30m = Brand<number, "DegPer30m">;
+
+type SurveyStationId = Brand<string, "SurveyStationId">;
+type RealtimeSampleId = Brand<string, "RealtimeSampleId">;
+type SlideIntervalId = Brand<string, "SlideIntervalId">;
+type BHAConfigId = Brand<string, "BHAConfigId">;
+type WellboreId = Brand<string, "WellboreId">;
+type SidetrackId = Brand<string, "SidetrackId">;
+type ProjectionMethodId = Brand<string, "ProjectionMethodId">;
+
+type IncSurvey = Brand<Degrees, "IncSurvey">;
+type AziSurvey = Brand<Degrees, "AziSurvey">;
+
+type IncNearBitRaw = Brand<Degrees, "IncNearBitRaw">;
+type IncNearBitComp = Brand<Degrees, "IncNearBitComp">;
+type IncNearBitDelta = Brand<Degrees, "IncNearBitDelta">;
+
+type ToolfaceRaw = Brand<Degrees, "ToolfaceRaw">;
+type ToolfaceAvg = Brand<Degrees, "ToolfaceAvg">;
+
+type IncProj = Brand<Degrees, "IncProj">;
+type AziProj = Brand<Degrees, "AziProj">;
+
+type DepthBit = Brand<Metres, "DepthBit">;
+type DepthHole = Brand<Metres, "DepthHole">;
+type AdvanceMD = Brand<Metres, "AdvanceMD">;
+type MeasuredDepth = Brand<Metres, "MeasuredDepth">;
+
+type CurvatureObserved = Brand<DegPer30m, "CurvatureObserved">;
+type DlsSurvey = Brand<DegPer30m, "DlsSurvey">;
+
+interface PosSurvey {
+  readonly northM: Metres;
+  readonly eastM: Metres;
+  readonly tvdM: Metres;
+}
+
+interface PosProj {
+  readonly northM: Metres;
+  readonly eastM: Metres;
+  readonly tvdM: Metres;
+}
+
+interface TangentSurvey {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+interface CurvatureVector {
+  readonly northComponentDegPer30m: number;
+  readonly eastComponentDegPer30m: number;
+  readonly tvdComponentDegPer30m: number;
+}
+
+type QualityFlag =
+  | "GOOD"
+  | "USABLE"
+  | "DEGRADED"
+  | "STALE"
+  | "INVALID"
+  | "MISSING";
+
+interface SignalMeta {
+  readonly source: string;
+  readonly sampleTimeMs: UnixMs;
+  readonly receivedTimeMs?: UnixMs;
+  readonly quality: QualityFlag;
+  readonly freshnessMs?: number;
+  readonly notes?: readonly string[];
+}
+
+interface ValueWithMeta<T> {
+  readonly value: T | null;
+  readonly meta: SignalMeta;
+}
+
+interface SurveyStation {
+  readonly id: SurveyStationId;
+  readonly wellboreId: WellboreId;
+  readonly sidetrackId: SidetrackId;
+  readonly md: MeasuredDepth;
+
+  readonly incSurvey: IncSurvey;
+  readonly aziSurvey: AziSurvey;
+  readonly posSurvey: PosSurvey;
+  readonly tangentSurvey: TangentSurvey;
+
+  readonly dlsFromPrev?: DlsSurvey | null;
+
+  readonly surveyTimeMs?: UnixMs;
+  readonly accepted: true;
+}
+
+interface SurveyWindow {
+  readonly base: SurveyStation;
+  readonly recent: readonly SurveyStation[];
+}
+
+interface RealtimeSample {
+  readonly id: RealtimeSampleId;
+  readonly sampleTimeMs: UnixMs;
+
+  readonly depthBit: ValueWithMeta<DepthBit>;
+  readonly depthHole: ValueWithMeta<DepthHole>;
+
+  readonly incNearBitRaw?: ValueWithMeta<IncNearBitRaw>;
+  readonly toolfaceRaw?: ValueWithMeta<ToolfaceRaw>;
+
+  readonly rpm?: ValueWithMeta<number>;
+  readonly flowRate?: ValueWithMeta<number>;
+  readonly wob?: ValueWithMeta<number>;
+  readonly rop?: ValueWithMeta<number>;
+
+  readonly onBottom?: ValueWithMeta<boolean>;
+  readonly pumpsOn?: ValueWithMeta<boolean>;
+}
+
+interface RealtimeWindow {
+  readonly latest: RealtimeSample;
+  readonly recent: readonly RealtimeSample[];
+}
+
+type RigState =
+  | "DRILLING_SLIDE"
+  | "DRILLING_ROTATE"
+  | "DRILLING_UNKNOWN"
+  | "OFF_BOTTOM"
+  | "CONNECTION"
+  | "REAMING"
+  | "TRIPPING"
+  | "UNKNOWN";
+
+interface SlideInterval {
+  readonly id: SlideIntervalId;
+  readonly startTimeMs: UnixMs;
+  readonly endTimeMs: UnixMs;
+
+  readonly startDepthBit: DepthBit;
+  readonly endDepthBit: DepthBit;
+  readonly advanceMd: AdvanceMD;
+
+  readonly toolfaceAvg: ValueWithMeta<ToolfaceAvg>;
+  readonly incNearBitDelta: ValueWithMeta<IncNearBitDelta>;
+  readonly curvatureObserved: ValueWithMeta<CurvatureObserved>;
+
+  readonly stableSampleCount: number;
+  readonly tfStdDevDeg?: number;
+  readonly notes?: readonly string[];
+}
+
+interface DerivedRealtimeSignals {
+  readonly rigState: ValueWithMeta<RigState>;
+
+  readonly advanceMd: ValueWithMeta<AdvanceMD>;
+
+  readonly incNearBitComp?: ValueWithMeta<IncNearBitComp>;
+  readonly activeSlideInterval?: SlideInterval | null;
+  readonly lastCompletedSlideInterval?: SlideInterval | null;
+
+  readonly toolfaceAvgActive?: ValueWithMeta<ToolfaceAvg>;
+  readonly incNearBitDeltaActive?: ValueWithMeta<IncNearBitDelta>;
+  readonly curvatureObservedActive?: ValueWithMeta<CurvatureObserved>;
+}
+
+interface SensorOffsets {
+  readonly bitToNearBitSensorM?: Metres | null;
+  readonly bitToSurveySensorM?: Metres | null;
+}
+
+interface BHAContext {
+  readonly bhaConfigId?: BHAConfigId | null;
+  readonly motorBendDeg?: Degrees | null;
+  readonly sensorOffsets: SensorOffsets;
+  readonly flowModel: "FLOW_ON" | "FLOW_OFF" | "EM";
+}
+
+interface ProjectionPolicy {
+  readonly maxProjectionAdvanceM: Metres;
+  readonly staleSignalThresholdMs: number;
+  readonly allowRawFallback: false;
+  readonly confidenceDowngradeBeyondM?: Metres;
+}
+
+interface ProjectionMethodRequirements {
+  readonly requiresSurveyBase: true;
+  readonly requiresAdvanceMd: true;
+  readonly requiresIncNearBitComp?: boolean;
+  readonly requiresSlideInterval?: boolean;
+  readonly requiresToolfaceAvg?: boolean;
+  readonly requiresCurvatureObserved?: boolean;
+  readonly minRecentSurveyCount?: number;
+}
+
+interface ProjectionContext {
+  readonly wellboreId: WellboreId;
+  readonly sidetrackId: SidetrackId;
+  readonly methodId: ProjectionMethodId;
+  readonly evaluationTimeMs: UnixMs;
+
+  readonly survey: SurveyWindow;
+  readonly realtime: RealtimeWindow;
+  readonly derived: DerivedRealtimeSignals;
+
+  readonly bha: BHAContext;
+  readonly policy: ProjectionPolicy;
+  readonly requirements: ProjectionMethodRequirements;
+
+  readonly tags?: readonly string[];
+}
+```
+
+3.3 Field-by-Field Meaning
+--------------------------
+
+survey
+  The authoritative geometry layer.
+
+survey.base
+  The last accepted survey station. This is the projection anchor.
+  Projection must begin from this station, not from a prior projected state pretending to be truth.
+
+survey.recent
+  Recent accepted surveys used for:
+  - trend-over-N
+  - local DLS history
+  - recent turn/build behavior
+  - backtest comparisons
+
+realtime
+  The raw telemetry layer.
+  Exists for:
+  - auditability
+  - debugging
+  - replay parity
+  - preprocessing traceability
+
+derived
+  The interpreted real-time layer and the main projection input layer.
+
+derived.advanceMd
+  The drilled distance since the base survey anchor.
+  This is one of the most load-bearing fields in the contract.
+
+derived.incNearBitComp
+  A heuristic continuous estimate derived from IncNearBitRaw.
+
+derived.activeSlideInterval
+  The currently active stabilized slide interval, if one exists.
+
+derived.lastCompletedSlideInterval
+  The most recent completed stabilized slide interval.
+
+derived.toolfaceAvgActive
+  Shortcut for methods that care about current stable TF but not the whole interval object.
+
+derived.incNearBitDeltaActive
+  Current stabilized slide delta signal.
+
+derived.curvatureObservedActive
+  Curvature magnitude estimated from the stabilized slide interval.
+
+bha
+  Assembly semantics:
+  - sensor offsets
+  - bend
+  - tooling flow model
+
+policy
+  Method safety limits:
+  - max projection advance
+  - stale threshold
+  - raw fallback policy
+
+requirements
+  Explicit method prerequisites.
+
+3.4 Recommended Validation Contract
+-----------------------------------
+
+```ts
+interface ProjectionEligibility {
+  readonly ok: boolean;
+  readonly reasons: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+function validateProjectionContext(ctx: ProjectionContext): ProjectionEligibility {
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+
+  if (!ctx.survey?.base) reasons.push("Missing survey.base");
+  if (ctx.derived.advanceMd.value == null) reasons.push("Missing derived.advanceMd");
+  if (ctx.derived.advanceMd.value != null && (ctx.derived.advanceMd.value as number) < 0) {
+    reasons.push("derived.advanceMd is negative");
+  }
+
+  if (ctx.requirements.requiresIncNearBitComp && ctx.derived.incNearBitComp?.value == null) {
+    reasons.push("Method requires derived.incNearBitComp");
+  }
+
+  if (ctx.requirements.requiresSlideInterval && !ctx.derived.activeSlideInterval && !ctx.derived.lastCompletedSlideInterval) {
+    reasons.push("Method requires slide interval");
+  }
+
+  if (ctx.requirements.requiresToolfaceAvg) {
+    const tf =
+      ctx.derived.toolfaceAvgActive?.value ??
+      ctx.derived.activeSlideInterval?.toolfaceAvg.value ??
+      ctx.derived.lastCompletedSlideInterval?.toolfaceAvg.value;
+
+    if (tf == null) reasons.push("Method requires ToolfaceAvg");
+  }
+
+  if (ctx.requirements.requiresCurvatureObserved) {
+    const curvature =
+      ctx.derived.curvatureObservedActive?.value ??
+      ctx.derived.activeSlideInterval?.curvatureObserved.value ??
+      ctx.derived.lastCompletedSlideInterval?.curvatureObserved.value;
+
+    if (curvature == null) reasons.push("Method requires CurvatureObserved");
+  }
+
+  if (
+    ctx.requirements.minRecentSurveyCount != null &&
+    ctx.survey.recent.length < ctx.requirements.minRecentSurveyCount
+  ) {
+    reasons.push(`Method requires at least ${ctx.requirements.minRecentSurveyCount} recent surveys`);
+  }
+
+  if (ctx.realtime.latest.depthBit.meta.quality === "STALE") {
+    warnings.push("Latest DepthBit is stale");
+  }
+
+  return {
+    ok: reasons.length === 0,
+    reasons,
+    warnings,
+  };
+}
+```
+
+3.5 Example Method Requirements
+-------------------------------
+
+Tangent projection:
+```ts
+const tangentRequirements: ProjectionMethodRequirements = {
+  requiresSurveyBase: true,
+  requiresAdvanceMd: true,
+};
+```
+
+Trend-over-N:
+```ts
+const trendRequirements: ProjectionMethodRequirements = {
+  requiresSurveyBase: true,
+  requiresAdvanceMd: true,
+  minRecentSurveyCount: 3,
+};
+```
+
+2D near-bit compensated projection:
+```ts
+const inc2dRequirements: ProjectionMethodRequirements = {
+  requiresSurveyBase: true,
+  requiresAdvanceMd: true,
+  requiresIncNearBitComp: true,
+};
+```
+
+3D slide dead reckoning:
+```ts
+const slide3dRequirements: ProjectionMethodRequirements = {
+  requiresSurveyBase: true,
+  requiresAdvanceMd: true,
+  requiresSlideInterval: true,
+  requiresToolfaceAvg: true,
+  requiresCurvatureObserved: true,
+};
+```
+
+3.6 ProjectionContext Builder Pattern
+-------------------------------------
+
+```ts
+interface ProjectionContextBuilderInput {
+  readonly wellboreId: WellboreId;
+  readonly sidetrackId: SidetrackId;
+  readonly methodId: ProjectionMethodId;
+  readonly evaluationTimeMs: UnixMs;
+
+  readonly survey: SurveyWindow;
+  readonly realtime: RealtimeWindow;
+  readonly bha: BHAContext;
+  readonly policy: ProjectionPolicy;
+  readonly requirements: ProjectionMethodRequirements;
+}
+
+function buildProjectionContext(input: ProjectionContextBuilderInput): ProjectionContext {
+  const derived = deriveRealtimeSignals(input.survey, input.realtime, input.bha, input.policy, input.evaluationTimeMs);
+
+  return {
+    wellboreId: input.wellboreId,
+    sidetrackId: input.sidetrackId,
+    methodId: input.methodId,
+    evaluationTimeMs: input.evaluationTimeMs,
+    survey: input.survey,
+    realtime: input.realtime,
+    derived,
+    bha: input.bha,
+    policy: input.policy,
+    requirements: input.requirements,
+  };
+}
+```
+
+3.7 Mandatory ProjectionContext Dev Brief Block
+-----------------------------------------------
+
+ProjectionContext Contract (MANDATORY)
+
+Every projection method must consume a frozen ProjectionContext object with these layers kept separate:
+
+- survey: authoritative accepted survey-derived geometry only
+- realtime: raw telemetry only, retained for diagnostics and traceability
+- derived: interpreted real-time signals used by projection methods
+- bha: BHA, bend, sensor offset, and flow-model semantics
+- policy: safety limits and stale-signal thresholds
+- requirements: explicit declaration of required typed inputs
+
+The following canonical types must be preserved and never collapsed into generic fields:
+
+- IncSurvey
+- AziSurvey
+- PosSurvey
+- TangentSurvey
+- IncNearBitRaw
+- IncNearBitComp
+- IncNearBitDelta
+- ToolfaceRaw
+- ToolfaceAvg
+- AdvanceMD
+- CurvatureObserved
+- CurvatureVector
+- IncProj
+- AziProj
+
+Unqualified fields such as inclination, nearBitInc, toolface, or currentInc are forbidden.
+
+Projection methods must prefer derived signals over realtime raw values unless the method is explicitly defined as raw-signal-based.
+
+Structural correction:
+Do not let ProjectionContext contain a prior ProjectionState as an input. Projection chaining must remain explicit and opt-in.
+
+====================================================================
+4. deriveRealtimeSignals Contract
+====================================================================
+
+4.1 Design Intent
+-----------------
+
+deriveRealtimeSignals(...) is the semantic gatekeeper. This is where raw telemetry stops being a pile of channels and becomes typed, interpretable steering signals.
+
+If this layer is loose, every projection method will quietly invent its own meaning of:
+- slide
+- stable TF
+- advance
+- near-bit response
+- usable vs stale data
+
+4.2 High-Level Responsibilities
+-------------------------------
+
+deriveRealtimeSignals(...) must derive:
+- RigState
+- AdvanceMD
+- IncNearBitComp
+- active stabilized SlideInterval
+- last completed stabilized SlideInterval
+- ToolfaceAvgActive
+- IncNearBitDeltaActive
+- CurvatureObservedActive
+
+4.3 Core Rules
+--------------
+
+Rule 1: raw stays raw
+  IncNearBitRaw and ToolfaceRaw remain uninterpreted inputs.
+
+Rule 2: null is preferable to invented meaning
+  If a stable slide interval cannot be justified, return no interval products.
+
+Rule 3: stable interval logic is mandatory
+  IncNearBitDelta is only valid over a bounded stabilized interval.
+
+Rule 4: derived values carry their own quality
+  Existing is not the same as good.
+
+4.4 Canonical Function Signature
+--------------------------------
+
+```ts
+function deriveRealtimeSignals(
+  survey: SurveyWindow,
+  realtime: RealtimeWindow,
+  bha: BHAContext,
+  policy: ProjectionPolicy,
+  evaluationTimeMs: UnixMs
+): DerivedRealtimeSignals
+```
+
+4.5 Recommended Internal Pipeline
+---------------------------------
+
+1. validate/freshness-score raw channels
+2. derive AdvanceMD
+3. classify RigState
+4. derive IncNearBitComp
+5. detect stabilized slide intervals
+6. derive active/completed slide interval products
+7. package outputs with quality and notes
+
+4.6 Recommended Internal Helpers
+--------------------------------
+
+```ts
+function deriveAdvanceMd(...)
+function classifyRigState(...)
+function deriveIncNearBitComp(...)
+function detectSlideIntervals(...)
+function selectActiveSlideInterval(...)
+function selectLastCompletedSlideInterval(...)
+function deriveToolfaceAvg(...)
+function deriveIncNearBitDelta(...)
+function deriveCurvatureObserved(...)
+```
+
+4.7 DerivationPolicy
+--------------------
+
+```ts
+interface DerivationPolicy {
+  readonly rpmSlideMax: number;
+  readonly rpmRotateMin: number;
+  readonly minRopForDrilling: number;
+
+  readonly minStableSlideSamples: number;
+  readonly minStableSlideDurationMs: number;
+  readonly minStableSlideAdvanceM: Metres;
+
+  readonly tfStabilityToleranceDeg: number;
+  readonly maxAllowedSampleGapMs: number;
+
+  readonly compensationMode:
+    | "NONE"
+    | "PASS_THROUGH_FLAGGED"
+    | "TF_BEND_HEURISTIC"
+    | "EMPIRICAL_RESPONSE_MODEL";
+
+  readonly slideDeltaStartTrimSamples: number;
+  readonly slideDeltaEndTrimSamples: number;
+}
+```
+
+4.8 Canonical Implementation
+----------------------------
+
+```ts
+interface DeriveRealtimeSignalsInput {
+  readonly survey: SurveyWindow;
+  readonly realtime: RealtimeWindow;
+  readonly bha: BHAContext;
+  readonly policy: ProjectionPolicy;
+  readonly derivationPolicy: DerivationPolicy;
+  readonly evaluationTimeMs: UnixMs;
+}
+
+function deriveRealtimeSignals(
+  survey: SurveyWindow,
+  realtime: RealtimeWindow,
+  bha: BHAContext,
+  policy: ProjectionPolicy,
+  evaluationTimeMs: UnixMs,
+  derivationPolicy: DerivationPolicy
+): DerivedRealtimeSignals {
+  const advanceMd = deriveAdvanceMd(
+    survey,
+    realtime,
+    bha,
+    policy,
+    evaluationTimeMs,
+  );
+
+  const rigState = classifyRigState(
+    realtime.latest,
+    policy,
+    derivationPolicy,
+    evaluationTimeMs,
+  );
+
+  const incNearBitComp = deriveIncNearBitComp(
+    realtime.latest,
+    bha,
+    policy,
+    derivationPolicy,
+    evaluationTimeMs,
+  );
+
+  const slideIntervals = detectSlideIntervals(
+    realtime,
+    survey,
+    bha,
+    policy,
+    derivationPolicy,
+    evaluationTimeMs,
+  );
+
+  const activeSlideInterval = selectActiveSlideInterval(
+    slideIntervals,
+    evaluationTimeMs,
+    derivationPolicy,
+  );
+
+  const lastCompletedSlideInterval = selectLastCompletedSlideInterval(
+    slideIntervals,
+    evaluationTimeMs,
+  );
+
+  return {
+    rigState,
+    advanceMd,
+    incNearBitComp,
+    activeSlideInterval,
+    lastCompletedSlideInterval,
+    toolfaceAvgActive: activeSlideInterval
+      ? activeSlideInterval.toolfaceAvg
+      : undefined,
+    incNearBitDeltaActive: activeSlideInterval
+      ? activeSlideInterval.incNearBitDelta
+      : undefined,
+    curvatureObservedActive: activeSlideInterval
+      ? activeSlideInterval.curvatureObserved
+      : undefined,
+  };
+}
+```
+
+4.9 deriveAdvanceMd
+-------------------
+
+```ts
+function deriveAdvanceMd(
+  survey: SurveyWindow,
+  realtime: RealtimeWindow,
+  bha: BHAContext,
+  policy: ProjectionPolicy,
+  evaluationTimeMs: UnixMs,
+): ValueWithMeta<AdvanceMD> {
+  const latestDepthBit = realtime.latest.depthBit;
+
+  if (latestDepthBit.value == null) {
+    return missingValue("DepthBit missing", evaluationTimeMs);
+  }
+
+  if (isStale(latestDepthBit.meta, policy.staleSignalThresholdMs, evaluationTimeMs)) {
+    return staleValue("DepthBit stale", latestDepthBit.meta);
+  }
+
+  const rawAdvance = (latestDepthBit.value as number) - (survey.base.md as number);
+
+  if (!Number.isFinite(rawAdvance)) {
+    return invalidValue("AdvanceMD non-finite", latestDepthBit.meta);
+  }
+
+  if (rawAdvance < 0) {
+    return invalidValue("AdvanceMD negative", latestDepthBit.meta);
+  }
+
+  const notes: string[] = [];
+  let quality: QualityFlag = "GOOD";
+
+  if (rawAdvance > (policy.maxProjectionAdvanceM as number)) {
+    quality = "DEGRADED";
+    notes.push("AdvanceMD exceeds policy.maxProjectionAdvanceM");
+  }
+
+  return {
+    value: rawAdvance as AdvanceMD,
+    meta: {
+      ...latestDepthBit.meta,
+      quality,
+      notes,
+    },
+  };
+}
+```
+
+4.10 classifyRigState
+---------------------
+
+```ts
+function classifyRigState(
+  latest: RealtimeSample,
+  policy: ProjectionPolicy,
+  derivationPolicy: DerivationPolicy,
+  evaluationTimeMs: UnixMs,
+): ValueWithMeta<RigState> {
+  const rpm = latest.rpm?.value ?? null;
+  const rop = latest.rop?.value ?? null;
+  const onBottom = latest.onBottom?.value ?? null;
+  const pumpsOn = latest.pumpsOn?.value ?? null;
+
+  const notes: string[] = [];
+  let quality: QualityFlag = "USABLE";
+
+  if (onBottom === false) {
+    return valueWithMeta("OFF_BOTTOM", latest.sampleTimeMs, quality, notes);
+  }
+
+  if (pumpsOn === false && onBottom !== true) {
+    return valueWithMeta("CONNECTION", latest.sampleTimeMs, quality, notes);
+  }
+
+  const drilling = rop != null && rop > derivationPolicy.minRopForDrilling;
+
+  if (onBottom === true && pumpsOn === true && drilling) {
+    if (rpm != null && rpm <= derivationPolicy.rpmSlideMax) {
+      return valueWithMeta("DRILLING_SLIDE", latest.sampleTimeMs, "GOOD", notes);
+    }
+
+    if (rpm != null && rpm >= derivationPolicy.rpmRotateMin) {
+      return valueWithMeta("DRILLING_ROTATE", latest.sampleTimeMs, "GOOD", notes);
+    }
+
+    notes.push("Drilling detected but RPM does not clearly indicate slide or rotate");
+    return valueWithMeta("DRILLING_UNKNOWN", latest.sampleTimeMs, quality, notes);
+  }
+
+  notes.push("Insufficient evidence for specific rig state");
+  return valueWithMeta("UNKNOWN", latest.sampleTimeMs, "DEGRADED", notes);
+}
+```
+
+4.11 deriveIncNearBitComp
+-------------------------
+
+```ts
+function deriveIncNearBitComp(
+  latest: RealtimeSample,
+  bha: BHAContext,
+  policy: ProjectionPolicy,
+  derivationPolicy: DerivationPolicy,
+  evaluationTimeMs: UnixMs,
+): ValueWithMeta<IncNearBitComp> | undefined {
+  const raw = latest.incNearBitRaw;
+  if (!raw || raw.value == null) return undefined;
+
+  if (isStale(raw.meta, policy.staleSignalThresholdMs, evaluationTimeMs)) {
+    return {
+      value: null,
+      meta: {
+        ...raw.meta,
+        quality: "STALE",
+        notes: [...(raw.meta.notes ?? []), "IncNearBitRaw stale; IncNearBitComp not derived"],
+      },
+    };
+  }
+
+  switch (derivationPolicy.compensationMode) {
+    case "NONE":
+      return undefined;
+
+    case "PASS_THROUGH_FLAGGED":
+      return {
+        value: raw.value as unknown as IncNearBitComp,
+        meta: {
+          ...raw.meta,
+          quality: "DEGRADED",
+          notes: [...(raw.meta.notes ?? []), "Pass-through heuristic only; no compensation applied"],
+        },
+      };
+
+    case "TF_BEND_HEURISTIC": {
+      const tf = latest.toolfaceRaw?.value ?? null;
+      const bend = bha.motorBendDeg ?? null;
+
+      if (tf == null || bend == null) {
+        return {
+          value: raw.value as unknown as IncNearBitComp,
+          meta: {
+            ...raw.meta,
+            quality: "DEGRADED",
+            notes: [...(raw.meta.notes ?? []), "Missing TF or bend; heuristic compensation not fully applied"],
+          },
+        };
+      }
+
+      const compensated = applyTfBendHeuristic(
+        raw.value as unknown as number,
+        tf as unknown as number,
+        bend as unknown as number,
+      );
+
+      return {
+        value: compensated as IncNearBitComp,
+        meta: {
+          ...raw.meta,
+          quality: "USABLE",
+          notes: [...(raw.meta.notes ?? []), "TF_BEND_HEURISTIC compensation applied"],
+        },
+      };
+    }
+
+    case "EMPIRICAL_RESPONSE_MODEL":
+      return {
+        value: raw.value as unknown as IncNearBitComp,
+        meta: {
+          ...raw.meta,
+          quality: "DEGRADED",
+          notes: [...(raw.meta.notes ?? []), "Empirical response model not implemented; pass-through used"],
+        },
+      };
+  }
+}
+```
+
+4.12 detectSlideIntervals
+-------------------------
+
+```ts
+function detectSlideIntervals(
+  realtime: RealtimeWindow,
+  survey: SurveyWindow,
+  bha: BHAContext,
+  policy: ProjectionPolicy,
+  derivationPolicy: DerivationPolicy,
+  evaluationTimeMs: UnixMs,
+): readonly SlideInterval[] {
+  const samples = realtime.recent;
+  const runs: RealtimeSample[][] = [];
+  let currentRun: RealtimeSample[] = [];
+
+  for (const sample of samples) {
+    if (isStableSlideEligibleSample(sample, policy, derivationPolicy, evaluationTimeMs)) {
+      if (
+        currentRun.length > 0 &&
+        (sample.sampleTimeMs as number) - (currentRun[currentRun.length - 1].sampleTimeMs as number) >
+          derivationPolicy.maxAllowedSampleGapMs
+      ) {
+        runs.push(currentRun);
+        currentRun = [];
+      }
+      currentRun.push(sample);
+    } else if (currentRun.length > 0) {
+      runs.push(currentRun);
+      currentRun = [];
+    }
+  }
+
+  if (currentRun.length > 0) runs.push(currentRun);
+
+  return runs
+    .map((run, idx) => buildSlideInterval(run, idx, derivationPolicy))
+    .filter((x): x is SlideInterval => x != null);
+}
+```
+
+4.13 isStableSlideEligibleSample
+--------------------------------
+
+```ts
+function isStableSlideEligibleSample(
+  sample: RealtimeSample,
+  policy: ProjectionPolicy,
+  derivationPolicy: DerivationPolicy,
+  evaluationTimeMs: UnixMs,
+): boolean {
+  const depthBit = sample.depthBit.value;
+  const tf = sample.toolfaceRaw?.value ?? null;
+  const inc = sample.incNearBitRaw?.value ?? null;
+  const rpm = sample.rpm?.value ?? null;
+  const rop = sample.rop?.value ?? null;
+  const onBottom = sample.onBottom?.value ?? null;
+  const pumpsOn = sample.pumpsOn?.value ?? null;
+
+  if (depthBit == null || tf == null || inc == null) return false;
+  if (onBottom !== true) return false;
+  if (pumpsOn !== true) return false;
+  if (rop == null || rop <= derivationPolicy.minRopForDrilling) return false;
+  if (rpm != null && rpm > derivationPolicy.rpmSlideMax) return false;
+
+  if (isStale(sample.depthBit.meta, policy.staleSignalThresholdMs, evaluationTimeMs)) return false;
+  if (sample.toolfaceRaw && isStale(sample.toolfaceRaw.meta, policy.staleSignalThresholdMs, evaluationTimeMs)) return false;
+  if (sample.incNearBitRaw && isStale(sample.incNearBitRaw.meta, policy.staleSignalThresholdMs, evaluationTimeMs)) return false;
+
+  return true;
+}
+```
+
+4.14 buildSlideInterval
+-----------------------
+
+```ts
+function buildSlideInterval(
+  run: readonly RealtimeSample[],
+  runIndex: number,
+  derivationPolicy: DerivationPolicy,
+): SlideInterval | null {
+  if (run.length < derivationPolicy.minStableSlideSamples) return null;
+
+  const start = run[0];
+  const end = run[run.length - 1];
+
+  const durationMs = (end.sampleTimeMs as number) - (start.sampleTimeMs as number);
+  if (durationMs < derivationPolicy.minStableSlideDurationMs) return null;
+
+  const startDepth = start.depthBit.value as number | null;
+  const endDepth = end.depthBit.value as number | null;
+  if (startDepth == null || endDepth == null) return null;
+
+  const advance = endDepth - startDepth;
+  if (advance < (derivationPolicy.minStableSlideAdvanceM as number)) return null;
+
+  const tfValues = run
+    .map(s => s.toolfaceRaw?.value as number | null)
+    .filter((v): v is number => v != null);
+
+  const incValues = run
+    .map(s => s.incNearBitRaw?.value as number | null)
+    .filter((v): v is number => v != null);
+
+  if (
+    tfValues.length < derivationPolicy.minStableSlideSamples ||
+    incValues.length < derivationPolicy.minStableSlideSamples
+  ) {
+    return null;
+  }
+
+  const tfStdDevDeg = circularStdDevDeg(tfValues);
+  if (tfStdDevDeg > derivationPolicy.tfStabilityToleranceDeg) return null;
+
+  const toolfaceAvg = circularMeanDeg(tfValues);
+
+  const trimmedSamples = trimSlideRun(run, derivationPolicy);
+  if (trimmedSamples.length < 2) return null;
+
+  const startSegment = firstSegment(trimmedSamples, derivationPolicy.minStableSlideSamples);
+  const endSegment = lastSegment(trimmedSamples, derivationPolicy.minStableSlideSamples);
+
+  const startInc = median(
+    startSegment
+      .map(s => s.incNearBitRaw?.value as number | null)
+      .filter((v): v is number => v != null),
+  );
+  const endInc = median(
+    endSegment
+      .map(s => s.incNearBitRaw?.value as number | null)
+      .filter((v): v is number => v != null),
+  );
+
+  if (startInc == null || endInc == null) return null;
+
+  const incDelta = endInc - startInc;
+  const curvatureObservedDegPer30m = advance > 0 ? (incDelta / advance) * 30.0 : null;
+
+  if (curvatureObservedDegPer30m == null || !Number.isFinite(curvatureObservedDegPer30m)) {
+    return null;
+  }
+
+  return {
+    id: `slide-${runIndex}-${start.sampleTimeMs}-${end.sampleTimeMs}` as SlideIntervalId,
+    startTimeMs: start.sampleTimeMs,
+    endTimeMs: end.sampleTimeMs,
+    startDepthBit: start.depthBit.value as DepthBit,
+    endDepthBit: end.depthBit.value as DepthBit,
+    advanceMd: advance as AdvanceMD,
+    toolfaceAvg: {
+      value: toolfaceAvg as ToolfaceAvg,
+      meta: {
+        source: "deriveRealtimeSignals.buildSlideInterval",
+        sampleTimeMs: end.sampleTimeMs,
+        quality: "GOOD",
+        notes: ["Derived from stabilized slide interval circular mean"],
+      },
+    },
+    incNearBitDelta: {
+      value: incDelta as IncNearBitDelta,
+      meta: {
+        source: "deriveRealtimeSignals.buildSlideInterval",
+        sampleTimeMs: end.sampleTimeMs,
+        quality: "GOOD",
+        notes: ["Median start/end segment delta over stabilized slide interval"],
+      },
+    },
+    curvatureObserved: {
+      value: curvatureObservedDegPer30m as CurvatureObserved,
+      meta: {
+        source: "deriveRealtimeSignals.buildSlideInterval",
+        sampleTimeMs: end.sampleTimeMs,
+        quality: "GOOD",
+        notes: ["Derived from IncNearBitDelta / slide advance"],
+      },
+    },
+    stableSampleCount: run.length,
+    tfStdDevDeg,
+    notes: ["Stabilized slide interval accepted"],
+  };
+}
+```
+
+4.15 Active and Completed Slide Interval Selection
+--------------------------------------------------
+
+```ts
+function selectActiveSlideInterval(
+  intervals: readonly SlideInterval[],
+  evaluationTimeMs: UnixMs,
+  derivationPolicy: DerivationPolicy,
+): SlideInterval | null {
+  if (intervals.length === 0) return null;
+
+  const latest = intervals[intervals.length - 1];
+  const ageMs = (evaluationTimeMs as number) - (latest.endTimeMs as number);
+
+  return ageMs <= derivationPolicy.maxAllowedSampleGapMs ? latest : null;
+}
+
+function selectLastCompletedSlideInterval(
+  intervals: readonly SlideInterval[],
+  evaluationTimeMs: UnixMs,
+): SlideInterval | null {
+  if (intervals.length === 0) return null;
+  return intervals[intervals.length - 1];
+}
+```
+
+4.16 Utility Helpers
+--------------------
+
+```ts
+function missingValue<T>(reason: string, sampleTimeMs: UnixMs): ValueWithMeta<T> {
+  return {
+    value: null,
+    meta: {
+      source: "deriveRealtimeSignals",
+      sampleTimeMs,
+      quality: "MISSING",
+      notes: [reason],
+    },
+  };
+}
+
+function staleValue<T>(reason: string, meta: SignalMeta): ValueWithMeta<T> {
+  return {
+    value: null,
+    meta: {
+      ...meta,
+      quality: "STALE",
+      notes: [...(meta.notes ?? []), reason],
+    },
+  };
+}
+
+function invalidValue<T>(reason: string, meta: SignalMeta): ValueWithMeta<T> {
+  return {
+    value: null,
+    meta: {
+      ...meta,
+      quality: "INVALID",
+      notes: [...(meta.notes ?? []), reason],
+    },
+  };
+}
+
+function valueWithMeta<T>(
+  value: T,
+  sampleTimeMs: UnixMs,
+  quality: QualityFlag,
+  notes: readonly string[],
+): ValueWithMeta<T> {
+  return {
+    value,
+    meta: {
+      source: "deriveRealtimeSignals",
+      sampleTimeMs,
+      quality,
+      notes,
+    },
+  };
+}
+
+function isStale(
+  meta: SignalMeta,
+  thresholdMs: number,
+  evaluationTimeMs: UnixMs,
+): boolean {
+  return (evaluationTimeMs as number) - (meta.sampleTimeMs as number) > thresholdMs;
+}
+```
+
+4.17 Explicit Unresolved Areas
+------------------------------
+
+- Base depth attribution
+- TF frame semantics
+- CurvatureObserved sign semantics
+- Dynamic telemetry lag
+
+4.18 Mandatory deriveRealtimeSignals Dev Brief Block
+----------------------------------------------------
+
+deriveRealtimeSignals Contract (MANDATORY)
+
+Implement a single preprocessing function deriveRealtimeSignals(...) that converts raw telemetry into typed interpreted steering signals.
+
+It must:
+- consume SurveyWindow, RealtimeWindow, BHAContext, ProjectionPolicy, and DerivationPolicy
+- derive only:
+  - RigState
+  - AdvanceMD
+  - IncNearBitComp
+  - active and completed SlideInterval
+  - ToolfaceAvgActive
+  - IncNearBitDeltaActive
+  - CurvatureObservedActive
+- never let projection methods consume raw IncNearBitRaw or raw ToolfaceRaw by default
+- return null/missing values rather than inventing meaning when stable interpretation is not justified
+- detect SlideInterval only from stabilized slide windows with explicit gates for drilling state, TF stability, minimum samples, minimum duration, and minimum advance
+- preserve typed separation between:
+  - IncSurvey
+  - IncNearBitRaw
+  - IncNearBitComp
+  - IncNearBitDelta
+  - CurvatureObserved
+  - ToolfaceAvg
+  - AdvanceMD
+
+Unqualified fields like inclination, nearBitInc, toolface, or currentInc are forbidden.
+
+====================================================================
+5. Mathematical Definitions for Helpers and Functions
+====================================================================
+
+5.1 Conventions to Freeze First
+-------------------------------
+
+Angle units:
+  Internal maths should use radians.
+  Typed external values can remain in degrees.
+
+Conversions:
+  rad = deg * π / 180
+  deg = rad * 180 / π
+
+Azimuth convention:
+  - azimuth measured clockwise from North
+  - North-East-TVD coordinates
+  - TVD positive downward
+
+Toolface convention:
+  For now:
+  - ToolfaceAvg = 0° means high side
+  - positive rotation clockwise when looking in the direction of drilling
+  - expressed in the local wellbore cross-sectional frame
+
+Tangent vector from survey attitude:
+  Using IncSurvey = I, AziSurvey = A in radians:
+
+  Tx = sin(I) * sin(A)   // East
+  Ty = sin(I) * cos(A)   // North
+  Tz = cos(I)            // Down / TVD
+
+Important:
+  TangentSurvey field ordering must be frozen and not left ambiguous.
+
+5.2 deriveAdvanceMd
+-------------------
+
+Base formula:
+  Let:
+    DepthBit_now = DB_now
+    DepthBit_anchor = DB_anchor
+
+  AdvanceMD = DB_now - DB_anchor
+
+Validity constraint:
+  AdvanceMD >= 0
+
+If negative:
+  invalid, not zeroed
+
+Future offset-aware form:
+  If anchor survey depth is referenced at a sensor location and bit-to-survey-sensor offset L_bs is known, a future corrected form may be:
+    AdvanceMD = DB_now - (MD_survey + L_bs_adjustment)
+
+Do not invent that adjustment until upstream depth semantics are locked.
+
+5.3 classifyRigState
+--------------------
+
+Let:
+  RPM = r
+  ROP = p
+  onBottom ∈ {true,false}
+  pumpsOn ∈ {true,false}
+
+Basic threshold rules:
+
+Slide candidate:
+  onBottom = true
+  pumpsOn = true
+  ROP > ROP_min
+  RPM <= RPM_slide_max
+
+Rotate candidate:
+  onBottom = true
+  pumpsOn = true
+  ROP > ROP_min
+  RPM >= RPM_rotate_min
+
+Unknown drilling:
+  onBottom = true
+  pumpsOn = true
+  ROP > ROP_min
+  RPM_slide_max < RPM < RPM_rotate_min
+
+5.4 deriveIncNearBitComp
+------------------------
+
+Pass-through flagged:
+  IncNearBitComp = IncNearBitRaw
+  with downgraded quality
+
+Simple TF-bend heuristic:
+  Let:
+    I_nb_raw = IncNearBitRaw
+    TF = ToolfaceRaw in radians
+    B = motor bend angle in radians
+    k_b = calibration coefficient
+
+  IncNearBitComp = I_nb_raw - k_b * B * cos(TF)
+
+Why cos(TF):
+  - TF = 0° gives maximum vertical-plane build effect
+  - TF = 180° gives opposite sign
+  - TF = ±90° contributes near zero to inclination bias and mostly affects turn tendency
+
+Extended heuristic:
+  IncNearBitComp = I_nb_raw - (c0 + c1*B + c2*B^2) * cos(TF)
+
+or:
+  IncNearBitComp = I_nb_raw - (c1*B*cos(TF) + c2*B*sin(TF) + c3)
+
+5.5 isStableSlideEligibleSample
+-------------------------------
+
+Staleness:
+  Let:
+    t_eval = evaluationTimeMs
+    t_sample = sample.meta.sampleTimeMs
+    Δt = t_eval - t_sample
+
+  Channel is stale if:
+    Δt > staleSignalThresholdMs
+
+Applied independently per signal.
+
+5.6 detectSlideIntervals
+------------------------
+
+Gap break rule:
+  Given consecutive eligible samples at times t_i and t_{i+1}, break the run if:
+    t_{i+1} - t_i > maxAllowedSampleGapMs
+
+5.7 buildSlideInterval
+----------------------
+
+Given stabilized slide run samples s_1 ... s_n, each may contain:
+  - DepthBit_i
+  - ToolfaceRaw_i
+  - IncNearBitRaw_i
+
+Slide advance:
+  AdvanceMD_slide = DepthBit_n - DepthBit_1
+
+Require:
+  AdvanceMD_slide >= minStableSlideAdvance
+
+Interval duration:
+  Duration_slide = t_n - t_1
+
+Require:
+  Duration_slide >= minStableSlideDuration
+
+Toolface circular mean:
+  Convert each θ_i into:
+    x_i = cos(θ_i)
+    y_i = sin(θ_i)
+
+  Then:
+    X̄ = (1/n) Σ x_i
+    Ȳ = (1/n) Σ y_i
+    ToolfaceAvg = atan2(Ȳ, X̄)
+
+Mean resultant length:
+  R = sqrt(X̄² + Ȳ²)
+
+Circular standard deviation:
+  σ_c = sqrt(-2 ln(R))
+
+Reject run if:
+  σ_c > TF_stability_tolerance
+
+Trim interval ends:
+  If trimming m_start front samples and m_end end samples:
+    S_trim = { s_(1+m_start) ... s_(n-m_end) }
+
+Require enough samples remain.
+
+Start and end representative inclination:
+  first stable segment = first k samples of S_trim
+  last stable segment = last k samples of S_trim
+
+  Inc_start = median(IncNearBitRaw over first stable segment)
+  Inc_end   = median(IncNearBitRaw over last stable segment)
+
+  IncNearBitDelta = Inc_end - Inc_start
+
+Curvature magnitude observed:
+  CurvatureObserved = IncNearBitDelta / AdvanceMD_slide
+
+If expressed in deg/30m:
+  CurvatureObserved_deg_per_30m = (IncNearBitDelta_deg / AdvanceMD_slide_m) * 30
+
+5.8 deriveToolfaceAvg
+---------------------
+
+Given interval TF samples θ_i:
+  ToolfaceAvg = atan2(Σ sin(θ_i), Σ cos(θ_i))
+
+Weighted form:
+  ToolfaceAvg = atan2(Σ w_i sin(θ_i), Σ w_i cos(θ_i))
+
+5.9 deriveIncNearBitDelta
+-------------------------
+
+Delta method:
+  Inc_start = median(I_1, I_2, ..., I_k)
+  Inc_end   = median(I_(n-k+1), ..., I_n)
+  IncNearBitDelta = Inc_end - Inc_start
+
+Linear-fit method:
+  Fit I_i = a + b * MD_i
+
+  b = [ Σ (MD_i - MD̄)(I_i - Ī) ] / [ Σ (MD_i - MD̄)^2 ]
+
+  Then:
+    CurvatureObserved = b
+  or:
+    CurvatureObserved_deg_per_30m = 30 * b_deg_per_m
+
+5.10 deriveCurvatureObserved
+----------------------------
+
+Using delta method:
+  CurvatureObserved = IncNearBitDelta / AdvanceMD_slide
+
+Using slope-fit:
+  CurvatureObserved = d(IncNearBit)/d(MD)
+
+Important:
+  This is scalar build/drop curvature magnitude.
+  It is not yet a full 3D curvature vector.
+
+5.11 Mapping ToolfaceAvg into Local Curvature Direction
+-------------------------------------------------------
+
+Let:
+  T = TangentSurvey unit vector
+  V_down = global vertical-down unit vector
+
+Compute local high-side vector:
+  G = V_down - (V_down · T) T
+
+Normalize:
+  H = G / ||G||
+
+H is local high-side direction.
+
+Near-vertical warning:
+  This fails when the well is vertical or near-vertical because gravity projection degenerates.
+
+Compute cross-side vector:
+  C = T × H
+
+Normalize if needed.
+
+Toolface direction in normal plane:
+  D = cos(TF) H + sin(TF) C
+
+This means:
+  - TF = 0° -> high-side
+  - TF = 90° -> cross-side
+  - TF = 180° -> low-side
+
+Curvature vector:
+  If scalar curvature magnitude is K:
+    CurvatureVector = K * D
+
+5.12 Slide Dead Reckoning Integration
+-------------------------------------
+
+Let:
+  T0 = base tangent at last accepted survey
+  P0 = base position
+  K = curvature magnitude per metre, converted from CurvatureObserved
+  D = local curvature direction unit vector
+  L = projection length = AdvanceMD
+
+Assume constant curvature over short interval.
+
+Tangent evolution:
+  dT/ds = K D
+
+Small-step numerical integration with step Δs:
+  T_(j+1)^* = T_j + (K D_j) Δs
+  T_(j+1)   = T_(j+1)^* / ||T_(j+1)^*||
+  P_(j+1)   = P_j + T_(j+1) Δs
+
+At each step:
+  - recompute H_j
+  - recompute C_j
+  - recompute D_j = cos(TF)H_j + sin(TF)C_j
+
+Small-angle single-step approximation:
+  ΔT ≈ K L D
+  T1 ≈ normalize(T0 + ΔT)
+  P1 ≈ P0 + 0.5 (T0 + T1) L
+
+5.13 Trend-over-N Survey Helper Maths
+-------------------------------------
+
+Suppose recent authoritative surveys are indexed 1..N, latest is N.
+
+Simple inclination trend:
+  Fit IncSurvey_i = a + b * MD_i
+
+  b = [ Σ (MD_i - MD̄)(I_i - Ī) ] / [ Σ (MD_i - MD̄)^2 ]
+
+Projected inclination at advance L:
+  IncProj = IncSurvey_base + b * L
+
+Simple azimuth trend:
+  AziProj = AziSurvey_base + c * L
+
+Caution:
+  Azimuth is circular, so scalar trend is only safe if azimuth range is narrow and does not cross wrap.
+
+Better trend via tangent vectors:
+  Convert each survey attitude to unit tangent T_i, then:
+    Δθ_i = acos( clamp(T_i · T_(i-1), -1, 1) )
+    DLS_i = Δθ_i / ΔMD_i
+
+Use weighted recent average DLS and curvature direction for cleaner behaviour.
+
+5.14 Tangent Projection Maths
+-----------------------------
+
+Let:
+  P0 = PosSurvey_base
+  T0 = TangentSurvey_base
+  L = AdvanceMD
+
+Then:
+  PosProj = P0 + L T0
+
+Component form:
+  NorthProj = North0 + L * N_t
+  EastProj  = East0  + L * E_t
+  TvdProj   = Tvd0   + L * Z_t
+
+Projected attitude remains:
+  IncProj = IncSurvey_base
+  AziProj = AziSurvey_base
+
+5.15 2D IncNearBitComp Projection Maths
+---------------------------------------
+
+Let:
+  Inc0 = IncSurvey_base
+  Inc1 = IncNearBitComp
+  L = AdvanceMD
+
+Linear blend with blend weight w ∈ [0,1]:
+  IncProj = (1 - w) Inc0 + w Inc1
+
+Then:
+  AziProj = AziSurvey_base
+
+and compute projected tangent from (IncProj, AziProj).
+
+Curvature-from-inc-difference form:
+  K_inc = (Inc1 - Inc0) / L
+  IncProj = Inc0 + K_inc * L
+
+Clamp or degrade if L is tiny to avoid absurd curvature from noise.
+
+This method must not pretend to know lateral turn unless recent azimuth trend is explicitly blended in.
+
+5.16 Circular Helper Formulas
+-----------------------------
+
+Wrap angle into [0, 2π):
+  wrap_2π(θ) = θ mod 2π, adjusted positive
+
+Wrap into (-π, π]:
+  wrap_π(θ) = ((θ + π) mod 2π) - π
+
+Circular difference:
+  Δθ = wrap_π(a - b)
+
+Use this whenever comparing TF or azimuth.
+
+5.17 Median and Robust Estimators
+---------------------------------
+
+Median:
+  For ordered values x_(1)...x_(n):
+  - odd n: middle value
+  - even n: average of two middle values
+
+Trimmed mean:
+  - sort values
+  - remove lowest and highest p%
+  - average the rest
+
+For noisy telemetry, median is safer for v1.
+
+5.18 Recommended Helper-by-Helper Formula Map
+---------------------------------------------
+
+deriveAdvanceMd:
+  AdvanceMD = DepthBit_now - DepthBit_anchor
+
+classifyRigState:
+  threshold inequalities on RPM, ROP, onBottom, pumpsOn
+
+deriveIncNearBitComp:
+  IncNearBitComp = IncNearBitRaw - k_b * Bend * cos(ToolfaceRaw)
+
+detectSlideIntervals:
+  contiguous runs of stable-slide-eligible samples with:
+  Δt_sample_gap <= maxAllowedSampleGap
+
+buildSlideInterval:
+  AdvanceMD_slide = DepthBit_end - DepthBit_start
+  ToolfaceAvg = atan2(Σsin TF_i, Σcos TF_i)
+  IncNearBitDelta = median(end segment IncNearBitRaw) - median(start segment IncNearBitRaw)
+  CurvatureObserved = IncNearBitDelta / AdvanceMD_slide
+
+deriveToolfaceAvg:
+  ToolfaceAvg = atan2(Σsin TF_i, Σcos TF_i)
+
+deriveIncNearBitDelta:
+  IncNearBitDelta = Inc_end - Inc_start
+  or slope fit:
+  b = Σ[(MD_i-MD̄)(I_i-Ī)] / Σ[(MD_i-MD̄)^2]
+
+deriveCurvatureObserved:
+  CurvatureObserved_deg_per_30m = 30 * IncNearBitDelta_deg / AdvanceMD_slide_m
+
+Slide curvature direction:
+  H = normalize(V_down - (V_down·T)T)
+  C = T × H
+  D = cos(TF)H + sin(TF)C
+  CurvatureVector = K D
+
+3D slide dead reckoning integration:
+  T_(j+1)^* = T_j + K D_j Δs
+  T_(j+1) = normalize(T_(j+1)^*)
+  P_(j+1) = P_j + T_(j+1) Δs
+
+5.19 Still Unresolved Mathematically
+------------------------------------
+
+- Near-vertical degeneracy
+- Toolface frame source normalization
+- True dogleg vs inclination-only curvature
+- Telemetry lag alignment
+
+5.20 Strong Implementation Recommendation
+-----------------------------------------
+
+Do not implement all formulas directly inside business logic.
+
+Create a separate pure-math module with functions like:
+- circularMeanRad(angles)
+- circularStdDevRad(angles)
+- median(values)
+- linearSlope(x, y)
+- tangentFromIncAzi(inc, azi)
+- highSideVector(tangent)
+- crossSideVector(tangent, highSide)
+- toolfaceDirectionVector(tangent, tf)
+- integrateConstantCurvatureStep(position, tangent, tf, k, ds)
+
+Then make helpers call those pure functions.
+
+====================================================================
+6. Prompt Insert for Future Dev Briefs and Agent Prompts
+====================================================================
+
+Use this block verbatim where relevant:
+
+All trajectory calculations must preserve the canonical type system and naming rules:
+
+- IncSurvey
+- AziSurvey
+- PosSurvey
+- TangentSurvey
+- IncNearBitRaw
+- IncNearBitComp
+- IncNearBitDelta
+- ToolfaceRaw
+- ToolfaceAvg
+- AdvanceMD
+- CurvatureObserved
+- CurvatureVector
+- IncProj
+- AziProj
+
+Unqualified fields such as inclination, nearBitInc, toolface, currentInc, or trueInc are forbidden.
+
+ProjectionContext must remain layered:
+- survey = authoritative accepted survey-derived geometry
+- realtime = raw telemetry only
+- derived = interpreted real-time signals for projection methods
+- bha = bend, offsets, and flow-model semantics
+- policy = safety limits
+- requirements = explicit method prerequisites
+
+deriveRealtimeSignals(...) must be the single semantic preprocessing layer that produces:
+- RigState
+- AdvanceMD
+- IncNearBitComp
+- active / completed SlideInterval
+- ToolfaceAvgActive
+- IncNearBitDeltaActive
+- CurvatureObservedActive
+
+Stable slide interval detection must use explicit gates for:
+- drilling state
+- TF stability
+- minimum sample count
+- minimum duration
+- minimum drilled advance
+
+Projection methods must consume typed derived signals, not raw telemetry, unless explicitly designed otherwise.
+
+End of canonical definitions file.
