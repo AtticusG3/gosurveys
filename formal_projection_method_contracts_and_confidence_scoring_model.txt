@@ -1,0 +1,1022 @@
+
+Formal Projection Method Contracts + Confidence Scoring Model
+=============================================================
+
+This document defines the required contracts for all projection methods in the real-time bit projection system, along with the confidence scoring model used to rank, expose, and degrade projection outputs.
+
+These rules are mandatory. A projection engine that does not enforce them will eventually present speculative outputs as if they were authoritative.
+
+---------------------------------------------------------------------
+1. PURPOSE
+---------------------------------------------------------------------
+
+The projection framework exists to answer one narrow question:
+
+Given:
+- the last authoritative survey geometry
+- current real-time telemetry
+- derived steering signals
+- a bounded forward advance
+
+What is the most plausible short-horizon projected bit state, and how confident are we in that estimate?
+
+This system does not replace accepted surveys.
+It layers provisional forward estimates on top of accepted survey truth.
+
+---------------------------------------------------------------------
+2. MANDATORY PRINCIPLES
+---------------------------------------------------------------------
+
+2.1 Authoritative vs speculative separation
+- Survey-derived quantities are authoritative.
+- Projection-derived quantities are speculative.
+- A projection result must never be allowed to silently overwrite or impersonate survey truth.
+
+2.2 Typed input discipline
+Projection methods must consume canonical typed signals only:
+- IncSurvey
+- AziSurvey
+- PosSurvey
+- TangentSurvey
+- IncNearBitComp
+- IncNearBitDelta
+- ToolfaceAvg
+- AdvanceMD
+- CurvatureObserved
+- RigState
+- SlideInterval
+
+Raw telemetry should not be consumed directly by projection methods unless the method is explicitly designed for raw input.
+
+2.3 Null over invention
+If required evidence is absent, the method must fail eligibility or downgrade confidence.
+It must not silently substitute a weaker signal without declaring that behaviour.
+
+2.4 Short-horizon bias
+All projection methods are short-horizon only.
+Confidence must degrade with projection distance.
+
+2.5 Auditability
+Every method result must explain:
+- what it used
+- what it assumed
+- why it was eligible
+- why its confidence is what it is
+
+---------------------------------------------------------------------
+3. CANONICAL PROJECTION METHOD CONTRACT
+---------------------------------------------------------------------
+
+3.1 TypeScript interfaces
+-------------------------
+
+```ts
+type ProjectionMethodId = string;
+
+type ProjectionConfidenceClass =
+  | "HIGH"
+  | "MEDIUM"
+  | "LOW"
+  | "FALLBACK";
+
+interface ProjectionEligibility {
+  readonly ok: boolean;
+  readonly reasons: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+interface ProjectionAssumption {
+  readonly code: string;
+  readonly detail: string;
+}
+
+interface ProjectionInputUsage {
+  readonly usedSurveyBase: boolean;
+  readonly usedRecentSurveys: boolean;
+  readonly usedAdvanceMd: boolean;
+  readonly usedIncNearBitComp: boolean;
+  readonly usedIncNearBitDelta: boolean;
+  readonly usedToolfaceAvg: boolean;
+  readonly usedCurvatureObserved: boolean;
+  readonly usedActiveSlideInterval: boolean;
+  readonly usedCompletedSlideInterval: boolean;
+}
+
+interface ProjectionDiagnostics {
+  readonly advanceMdM: number | null;
+  readonly estimatedCurvatureDegPer30m: number | null;
+  readonly averageToolfaceDeg: number | null;
+  readonly recentSurveyCount: number;
+  readonly staleSignals: readonly string[];
+  readonly degradedSignals: readonly string[];
+  readonly notes: readonly string[];
+}
+
+interface ProjectionConfidenceBreakdown {
+  readonly totalScore: number;           // 0..100
+  readonly confidenceClass: ProjectionConfidenceClass;
+  readonly evidenceScore: number;        // 0..100
+  readonly geometryScore: number;        // 0..100
+  readonly freshnessScore: number;       // 0..100
+  readonly stabilityScore: number;       // 0..100
+  readonly distanceScore: number;        // 0..100
+  readonly penalties: readonly {
+    code: string;
+    points: number;
+    detail: string;
+  }[];
+}
+
+interface ProjectionState {
+  readonly mdProjM: number;
+  readonly incProjDeg: number | null;
+  readonly aziProjDeg: number | null;
+  readonly northProjM: number;
+  readonly eastProjM: number;
+  readonly tvdProjM: number;
+}
+
+interface ProjectionResult {
+  readonly methodId: ProjectionMethodId;
+  readonly eligible: ProjectionEligibility;
+  readonly state: ProjectionState | null;
+  readonly confidence: ProjectionConfidenceBreakdown;
+  readonly assumptions: readonly ProjectionAssumption[];
+  readonly inputUsage: ProjectionInputUsage;
+  readonly diagnostics: ProjectionDiagnostics;
+}
+
+interface ProjectionMethod {
+  readonly id: ProjectionMethodId;
+  readonly displayName: string;
+
+  canRun(ctx: ProjectionContext): ProjectionEligibility;
+
+  project(ctx: ProjectionContext): ProjectionResult;
+}
+```
+
+3.2 Behavioural requirements
+----------------------------
+
+Every ProjectionMethod must:
+
+1. Implement `canRun(ctx)`
+   - explicit eligibility check
+   - no hidden gating inside `project()`
+
+2. Implement `project(ctx)`
+   - return a complete ProjectionResult
+   - never return raw coordinates without confidence and assumptions
+
+3. Explicitly declare input usage
+   - if a value influenced the result, it must be marked as used
+
+4. Return state = null when not eligible
+   - do not emit half-valid coordinates
+
+5. Emit diagnostics
+   - enough information to replay and understand result formation
+
+---------------------------------------------------------------------
+4. REQUIRED PROJECTION METHODS
+---------------------------------------------------------------------
+
+This section defines the minimum formal contracts for the first-wave methods.
+
+---------------------------------------------------------------------
+4.1 Tangent Projection Contract
+---------------------------------------------------------------------
+
+Purpose:
+- hard fallback
+- baseline comparator
+- minimal speculative method
+
+Inputs:
+- survey.base
+- derived.advanceMd
+
+Eligibility:
+- survey.base exists
+- derived.advanceMd exists and is non-negative
+
+Forbidden dependencies:
+- IncNearBitComp
+- IncNearBitDelta
+- ToolfaceAvg
+- CurvatureObserved
+
+Assumptions:
+- Wellbore continues along last accepted survey tangent
+- No curvature between base survey and projected bit state
+
+Projection model:
+- P_proj = P_base + T_base * AdvanceMD
+- IncProj = IncSurvey_base
+- AziProj = AziSurvey_base
+
+Expected confidence:
+- Never above MEDIUM
+- Drops rapidly with projection distance
+
+Typical use:
+- fallback
+- reference line for comparing more advanced methods
+
+---------------------------------------------------------------------
+4.2 Trend-over-N Surveys Contract
+---------------------------------------------------------------------
+
+Purpose:
+- short-horizon extrapolation of recent surveyed behaviour
+
+Inputs:
+- survey.base
+- survey.recent
+- derived.advanceMd
+
+Eligibility:
+- survey.base exists
+- at least N recent authoritative surveys exist
+- derived.advanceMd exists
+
+Assumptions:
+- Recent local trend continues over short horizon
+- No abrupt steering regime change since latest survey
+
+Projection model:
+- fit recent IncSurvey trend vs MD
+- optionally fit tangent-vector trend or DLS trend
+- project IncProj / AziProj or tangent forward over AdvanceMD
+
+Expected confidence:
+- HIGH or MEDIUM only if recent surveys are dense and behaviour is smooth
+- degrade sharply if advance exceeds recent survey spacing scale
+
+Typical use:
+- rotating intervals
+- sections with weak RT steering signals
+- control comparator against slide-based methods
+
+---------------------------------------------------------------------
+4.3 2D IncNearBitComp Projection Contract
+---------------------------------------------------------------------
+
+Purpose:
+- use compensated near-bit inclination as a short-horizon vertical-plane constraint
+
+Inputs:
+- survey.base
+- derived.advanceMd
+- derived.incNearBitComp
+
+Eligibility:
+- survey.base exists
+- derived.advanceMd exists
+- derived.incNearBitComp exists and is not stale/invalid
+
+Assumptions:
+- IncNearBitComp is informative enough to constrain current build/drop behaviour
+- Azimuthal behaviour is unchanged or separately blended from recent survey trend
+- 2D projection is acceptable for this method's purpose
+
+Projection model:
+- blend IncSurvey_base toward IncNearBitComp
+- keep AziProj at base or blend with recent azimuth trend
+- compute projected tangent and position
+
+Expected confidence:
+- Never above MEDIUM unless supported by very strong empirical compensation evidence
+- should usually be MEDIUM or LOW
+- must be downgraded if used as a pseudo-3D solution
+
+Typical use:
+- continuous short-horizon build/drop estimation
+- sections where absolute near-bit inclination is more informative than toolface
+
+---------------------------------------------------------------------
+4.4 3D Slide Dead Reckoning Contract
+---------------------------------------------------------------------
+
+Purpose:
+- steering-aware 3D short-horizon projection during or immediately after stabilized slide intervals
+
+Inputs:
+- survey.base
+- derived.advanceMd
+- derived.activeSlideInterval OR derived.lastCompletedSlideInterval
+- ToolfaceAvg
+- CurvatureObserved
+
+Eligibility:
+- survey.base exists
+- derived.advanceMd exists
+- a valid stabilized SlideInterval exists
+- ToolfaceAvg exists
+- CurvatureObserved exists and is usable
+- RigState is compatible with slide or immediate post-slide continuation
+
+Assumptions:
+- Curvature over the short interval is approximately constant
+- ToolfaceAvg defines local curvature direction
+- CurvatureObserved defines local curvature magnitude
+- Local frame construction is valid and not rejected by degeneracy controls
+
+Projection model:
+- build local high-side and cross-side frame from TangentSurvey
+- map ToolfaceAvg into curvature direction vector
+- combine with CurvatureObserved scalar magnitude
+- integrate tangent and position over AdvanceMD
+
+Expected confidence:
+- Can reach HIGH only under strong evidence conditions
+- Usually MEDIUM
+- LOW if interval is short, noisy, stale, or post-slide continuation is extended
+
+Typical use:
+- active steering intervals
+- motor slide sections
+- high-value directional interpretation during slide
+
+---------------------------------------------------------------------
+4.5 Hybrid Selector Contract
+---------------------------------------------------------------------
+
+Purpose:
+- choose primary displayed method from eligible method set
+- optionally expose comparison methods
+
+Inputs:
+- all method results
+- confidence breakdowns
+- method policies
+
+Eligibility:
+- at least one method eligible
+
+Assumptions:
+- Higher confidence score means more trustworthy projection for current context
+- Method selection policy is explicit and stable
+
+Behaviour:
+- compute all applicable method results
+- rank by confidence
+- apply tie-break rules
+- expose:
+  - primary method
+  - alternate methods
+  - reasons for selection
+
+Tie-break guidance:
+1. Higher confidence score wins
+2. If scores nearly equal:
+   - prefer steering-aware 3D method during stabilized slide
+   - prefer trend-over-N during rotating / weak RT steering
+   - prefer tangent only as fallback
+
+---------------------------------------------------------------------
+5. FORMAL CONFIDENCE SCORING MODEL
+---------------------------------------------------------------------
+
+5.1 Purpose
+-----------
+
+Confidence is not a vibe.
+It must be computed from explicit evidence factors and penalties.
+
+The model answers:
+How much should this projection be trusted relative to other eligible methods right now?
+
+5.2 Output
+----------
+
+Confidence output must include:
+- totalScore (0..100)
+- confidenceClass
+- component scores
+- penalties list
+
+5.3 Scoring structure
+---------------------
+
+Recommended structure:
+
+TotalScore =
+  0.30 * EvidenceScore
++ 0.20 * GeometryScore
++ 0.15 * FreshnessScore
++ 0.20 * StabilityScore
++ 0.15 * DistanceScore
+- PenaltyPoints
+
+Clamp final result to [0, 100].
+
+Component meanings:
+
+EvidenceScore
+  Measures whether the method has the type of evidence it is supposed to use.
+
+GeometryScore
+  Measures the strength and relevance of geometric anchoring.
+
+FreshnessScore
+  Measures the age/staleness of signals used.
+
+StabilityScore
+  Measures whether the relevant interval/signal behaviour is internally stable.
+
+DistanceScore
+  Measures whether the projection length remains inside a credible horizon.
+
+PenaltyPoints
+  Explicit deductions for known failure-risk conditions.
+
+5.4 Confidence classes
+----------------------
+
+Recommended bands:
+
+- HIGH:     80..100
+- MEDIUM:   60..79
+- LOW:      35..59
+- FALLBACK:  0..34
+
+Method-specific cap rules may prevent a method from exceeding a class even if the score is high numerically.
+
+Example:
+- Tangent projection capped at MEDIUM
+- 2D IncNearBitComp capped at MEDIUM unless upgraded by explicit empirical model evidence
+
+---------------------------------------------------------------------
+6. COMPONENT SCORE DEFINITIONS
+---------------------------------------------------------------------
+
+---------------------------------------------------------------------
+6.1 EvidenceScore
+---------------------------------------------------------------------
+
+Definition:
+How well does the method have the specific typed evidence it claims to need?
+
+Suggested method-specific scoring:
+
+Tangent:
+- 100 if base survey + valid AdvanceMD exist
+- otherwise 0
+
+Trend-over-N:
+- base survey exists = required
+- + recent survey count contribution
+- + survey spacing quality contribution
+
+Example:
+EvidenceScore_trend =
+  40 if base survey valid
++ 40 * min(recentSurveyCount / targetSurveyCount, 1)
++ 20 * surveyDensityFactor
+
+2D IncNearBitComp:
+EvidenceScore_inc2d =
+  35 if base survey valid
++ 25 if AdvanceMD valid
++ 40 if IncNearBitComp valid and non-stale
+
+3D Slide Dead Reckoning:
+EvidenceScore_slide3d =
+  20 if base survey valid
++ 15 if AdvanceMD valid
++ 20 if valid SlideInterval exists
++ 20 if ToolfaceAvg valid
++ 25 if CurvatureObserved valid
+
+Clamp to 100.
+
+---------------------------------------------------------------------
+6.2 GeometryScore
+---------------------------------------------------------------------
+
+Definition:
+How well anchored is the projection geometrically?
+
+Inputs may include:
+- base survey authority
+- recent survey density
+- quality of local frame validity
+- compatibility between method geometry and current rig state
+
+Suggested scoring factors:
+- base survey always contributes strongly
+- recent surveys improve trend method
+- valid non-degenerate local frame improves slide method
+- penalty if method geometry mismatches rig state
+
+Example:
+GeometryScore =
+  50 * baseSurveyAuthority
++ 25 * recentGeometrySupport
++ 25 * localFrameValidity
+
+Where each subfactor is normalized 0..1.
+
+---------------------------------------------------------------------
+6.3 FreshnessScore
+---------------------------------------------------------------------
+
+Definition:
+How current are the signals that materially influence the result?
+
+Suggested normalized scoring per signal:
+Freshness(signal) =
+  1.0 if age <= idealFreshMs
+  linearly decays to 0.0 by staleThresholdMs
+
+Example:
+freshnessFactor(age) =
+  if age <= idealFreshMs: 1
+  else if age >= staleThresholdMs: 0
+  else: 1 - (age - idealFreshMs) / (staleThresholdMs - idealFreshMs)
+
+Method examples:
+
+Tangent:
+- depends mainly on AdvanceMD freshness
+
+Trend-over-N:
+- weak dependence on RT freshness
+- stronger dependence on whether AdvanceMD is fresh
+
+2D IncNearBitComp:
+- depends on DepthBit freshness and IncNearBitComp freshness
+
+3D Slide Dead Reckoning:
+- depends on DepthBit freshness, ToolfaceAvg freshness, CurvatureObserved freshness, active interval freshness
+
+FreshnessScore can be average or weighted average of required signal freshness factors.
+
+---------------------------------------------------------------------
+6.4 StabilityScore
+---------------------------------------------------------------------
+
+Definition:
+How internally coherent is the behaviour being used?
+
+Examples:
+- stable TF over slide interval
+- stable enough interval length and sample count
+- low enough noise in IncNearBitDelta estimate
+- smooth enough recent survey trend
+
+Tangent:
+- StabilityScore can default to 100 because it assumes no dynamic interpretation
+- but should not inflate total score due to cap rules
+
+Trend-over-N:
+- based on residual error of recent trend fit
+- higher if trend residuals are low
+
+2D IncNearBitComp:
+- based on compensation signal stability and consistency
+
+3D Slide Dead Reckoning:
+- based on:
+  - TF circular standard deviation
+  - stable sample count
+  - interval advance
+  - consistency of IncNearBitRaw within stable interval
+
+Suggested slide stability formula:
+
+StabilityScore_slide3d =
+  35 * tfStabilityFactor
++ 25 * sampleCountFactor
++ 20 * intervalAdvanceFactor
++ 20 * curvatureConsistencyFactor
+
+Each factor normalized to 0..1.
+
+---------------------------------------------------------------------
+6.5 DistanceScore
+---------------------------------------------------------------------
+
+Definition:
+How credible is the projection over the requested AdvanceMD?
+
+This score must decrease as projection distance grows.
+
+Recommended form:
+DistanceScore =
+  100 * max(0, 1 - AdvanceMD / distanceLimit)
+
+Where distanceLimit is method-specific.
+
+Example method-specific limits:
+- Tangent: shorter limit
+- Trend-over-N: roughly tied to recent survey spacing scale
+- 2D IncNearBitComp: short to moderate
+- 3D Slide Dead Reckoning: limited to stabilized slide evidence horizon
+
+Alternative smoother decay:
+DistanceScore =
+  100 * exp(-AdvanceMD / characteristicLength)
+
+This often behaves better than hard linear decay.
+
+---------------------------------------------------------------------
+7. REQUIRED PENALTIES
+---------------------------------------------------------------------
+
+Penalties are explicit deductions applied after weighted score assembly.
+
+Required penalty categories:
+
+P01: STALE_REQUIRED_SIGNAL
+- required signal stale
+- suggested penalty: 10 to 25 points
+
+P02: DEGRADED_REQUIRED_SIGNAL
+- required signal quality degraded
+- suggested penalty: 5 to 15 points
+
+P03: DISTANCE_BEYOND_POLICY
+- AdvanceMD exceeds method policy horizon
+- suggested penalty: 10 to 30 points
+
+P04: FRAME_DEGENERACY_RISK
+- near-vertical or rejected frame conditions
+- suggested penalty: 15 to 40 points
+
+P05: RIG_STATE_MISMATCH
+- method geometry does not match current rig state
+- suggested penalty: 10 to 25 points
+
+P06: SHORT_INTERVAL
+- slide interval exists but is too short to strongly support method
+- suggested penalty: 5 to 20 points
+
+P07: HIGH_INTERVAL_NOISE
+- TF instability or curvature inconsistency high
+- suggested penalty: 10 to 25 points
+
+P08: METHOD_CAP_APPLIED
+- not a deduction to total score necessarily, but must be noted
+- e.g. "2D IncNearBitComp capped at MEDIUM by policy"
+
+Penalty application must be transparent.
+
+---------------------------------------------------------------------
+8. METHOD-SPECIFIC CONFIDENCE POLICIES
+---------------------------------------------------------------------
+
+---------------------------------------------------------------------
+8.1 Tangent Confidence Policy
+---------------------------------------------------------------------
+
+Strengths:
+- low semantic risk
+- minimal dependency chain
+- robust fallback
+
+Weaknesses:
+- ignores actual curvature
+
+Suggested scoring behaviour:
+- EvidenceScore: high if base + AdvanceMD valid
+- GeometryScore: moderate
+- FreshnessScore: moderate/high
+- StabilityScore: nominal high
+- DistanceScore: decays quickly
+
+Cap:
+- max confidenceClass = MEDIUM
+
+Typical result:
+- MEDIUM for very short projection
+- LOW as distance grows
+- FALLBACK when used because better methods unavailable
+
+---------------------------------------------------------------------
+8.2 Trend-over-N Confidence Policy
+---------------------------------------------------------------------
+
+Strengths:
+- uses authoritative recent geometry
+- strong in smooth drilling behaviour
+
+Weaknesses:
+- breaks at steering changes
+- can lag real-time behaviour
+
+Suggested scoring behaviour:
+- EvidenceScore improves with recent survey count and density
+- GeometryScore high if survey geometry is dense and recent
+- StabilityScore driven by fit residuals
+- DistanceScore tied to survey spacing scale
+
+Cap:
+- can reach HIGH only if:
+  - enough recent surveys
+  - fit residuals low
+  - projection distance short
+  - no steering regime conflict
+
+---------------------------------------------------------------------
+8.3 2D IncNearBitComp Confidence Policy
+---------------------------------------------------------------------
+
+Strengths:
+- useful continuous build/drop indicator
+- more responsive than survey-only methods
+
+Weaknesses:
+- compensation is heuristic
+- can mislead if treated as full 3D truth
+
+Suggested scoring behaviour:
+- EvidenceScore depends heavily on IncNearBitComp validity
+- StabilityScore depends on signal stability
+- DistanceScore short to moderate only
+
+Cap:
+- max confidenceClass = MEDIUM by default
+- may only reach HIGH if future empirical compensation model is explicitly validated and enabled
+
+Mandatory penalty:
+- if presented as a 3D-equivalent solution, apply severe penalty or forbid usage
+
+---------------------------------------------------------------------
+8.4 3D Slide Dead Reckoning Confidence Policy
+---------------------------------------------------------------------
+
+Strengths:
+- best steering-aware method during valid slide
+- explicitly uses direction + curvature
+
+Weaknesses:
+- depends on interval quality
+- sensitive to frame, TF, curvature, and lag correctness
+
+Suggested scoring behaviour:
+- EvidenceScore high when valid slide interval + ToolfaceAvg + CurvatureObserved all present
+- GeometryScore high when local frame valid and non-degenerate
+- FreshnessScore high only when active interval is current
+- StabilityScore strongly tied to TF stability and interval coherence
+- DistanceScore decays once projection extends beyond interval support
+
+Cap:
+- can reach HIGH only if:
+  - valid stabilized slide interval
+  - strong TF stability
+  - sufficient interval advance/sample count
+  - no frame degeneracy rejection
+  - fresh active or very recent completed interval
+  - projection distance within policy horizon
+
+Mandatory penalties:
+- post-slide continuation too long
+- interval too short
+- unstable TF
+- frame degeneracy risk
+- curvature evidence degraded
+
+---------------------------------------------------------------------
+9. PRIMARY METHOD SELECTION POLICY
+---------------------------------------------------------------------
+
+The engine should compute all eligible methods, then select a primary result.
+
+Recommended policy:
+
+Step 1:
+Discard ineligible methods.
+
+Step 2:
+Rank eligible methods by total confidence score.
+
+Step 3:
+Apply method caps and penalty-aware reranking if needed.
+
+Step 4:
+Apply context tie-breaks:
+- If active stabilized slide exists:
+  prefer 3D Slide Dead Reckoning over Trend-over-N if score difference is small and slide confidence not LOW.
+- If rotating or no slide evidence:
+  prefer Trend-over-N over 3D Slide method.
+- Use Tangent only when other methods are ineligible or clearly weaker.
+
+Step 5:
+Expose alternates, not just winner.
+The UI or downstream consumer should be able to inspect:
+- primary result
+- alternate results
+- score breakdowns
+- reasons for ranking
+
+---------------------------------------------------------------------
+10. REFERENCE IMPLEMENTATION PSEUDOCODE
+---------------------------------------------------------------------
+
+```ts
+function scoreProjectionResult(
+  methodId: ProjectionMethodId,
+  ctx: ProjectionContext,
+  diagnostics: ProjectionDiagnostics,
+  eligibility: ProjectionEligibility
+): ProjectionConfidenceBreakdown {
+  if (!eligibility.ok) {
+    return {
+      totalScore: 0,
+      confidenceClass: "FALLBACK",
+      evidenceScore: 0,
+      geometryScore: 0,
+      freshnessScore: 0,
+      stabilityScore: 0,
+      distanceScore: 0,
+      penalties: [{
+        code: "INELIGIBLE",
+        points: 0,
+        detail: "Method is not eligible"
+      }],
+    };
+  }
+
+  const evidenceScore = computeEvidenceScore(methodId, ctx, diagnostics);
+  const geometryScore = computeGeometryScore(methodId, ctx, diagnostics);
+  const freshnessScore = computeFreshnessScore(methodId, ctx, diagnostics);
+  const stabilityScore = computeStabilityScore(methodId, ctx, diagnostics);
+  const distanceScore = computeDistanceScore(methodId, ctx, diagnostics);
+
+  const penalties = computePenalties(methodId, ctx, diagnostics);
+
+  const raw =
+      0.30 * evidenceScore
+    + 0.20 * geometryScore
+    + 0.15 * freshnessScore
+    + 0.20 * stabilityScore
+    + 0.15 * distanceScore;
+
+  const penaltyPoints = penalties.reduce((sum, p) => sum + p.points, 0);
+
+  let totalScore = Math.max(0, Math.min(100, raw - penaltyPoints));
+
+  totalScore = applyMethodCapsToScore(methodId, totalScore, penalties);
+
+  return {
+    totalScore,
+    confidenceClass: classifyConfidence(totalScore),
+    evidenceScore,
+    geometryScore,
+    freshnessScore,
+    stabilityScore,
+    distanceScore,
+    penalties,
+  };
+}
+```
+
+---------------------------------------------------------------------
+11. EXAMPLE SCORE INTERPRETATIONS
+---------------------------------------------------------------------
+
+Example A: Tangent fallback
+- base survey valid
+- AdvanceMD valid
+- no slide evidence
+- short distance
+
+Possible result:
+- EvidenceScore: 100
+- GeometryScore: 60
+- FreshnessScore: 80
+- StabilityScore: 100
+- DistanceScore: 55
+- penalties: METHOD_CAP_APPLIED
+- totalScore maybe 68, confidenceClass MEDIUM
+
+Example B: Strong active slide
+- valid active SlideInterval
+- TF stable
+- enough interval advance
+- CurvatureObserved fresh
+- no frame degeneracy
+- short projection
+
+Possible result:
+- EvidenceScore: 95
+- GeometryScore: 88
+- FreshnessScore: 90
+- StabilityScore: 92
+- DistanceScore: 85
+- penalties: none
+- totalScore around mid-to-high 80s, confidenceClass HIGH
+
+Example C: Noisy short slide
+- active interval exists but short and noisy
+- TF unstable
+- CurvatureObserved degraded
+
+Possible result:
+- EvidenceScore: 80
+- GeometryScore: 70
+- FreshnessScore: 88
+- StabilityScore: 35
+- DistanceScore: 75
+- penalties: SHORT_INTERVAL, HIGH_INTERVAL_NOISE
+- totalScore low 40s to mid 50s, confidenceClass LOW
+
+---------------------------------------------------------------------
+12. MANDATORY TESTS
+---------------------------------------------------------------------
+
+12.1 Contract tests
+- each method returns state=null when ineligible
+- each method emits confidence breakdown
+- each method emits assumptions and input usage
+
+12.2 Confidence monotonicity tests
+- increasing stale age must not increase score
+- increasing projection distance must not increase score
+- worse TF stability must not increase slide method score
+- removing required evidence must not increase score
+
+12.3 Method cap tests
+- tangent never classifies above MEDIUM
+- 2D IncNearBitComp never classifies above MEDIUM unless explicit validated upgrade policy enabled
+
+12.4 Selection tests
+- slide method preferred in strong valid slide context
+- trend method preferred in rotate / no-slide context
+- tangent selected only as fallback or when score truly dominates
+
+---------------------------------------------------------------------
+13. DEV BRIEF INSERT (VERBATIM)
+---------------------------------------------------------------------
+
+Formal Projection Method Contracts (MANDATORY)
+
+Every projection method must implement:
+- canRun(ctx: ProjectionContext): ProjectionEligibility
+- project(ctx: ProjectionContext): ProjectionResult
+
+Every ProjectionResult must include:
+- methodId
+- eligible
+- state
+- confidence
+- assumptions
+- inputUsage
+- diagnostics
+
+Projection methods must:
+- consume canonical typed inputs only
+- not silently substitute weaker signals
+- return state = null when not eligible
+- emit explicit confidence score breakdown and penalties
+
+Confidence Scoring Model (MANDATORY)
+
+All method scores must be computed from:
+- EvidenceScore
+- GeometryScore
+- FreshnessScore
+- StabilityScore
+- DistanceScore
+- explicit PenaltyPoints
+
+Recommended weighted score:
+TotalScore =
+  0.30 * EvidenceScore
++ 0.20 * GeometryScore
++ 0.15 * FreshnessScore
++ 0.20 * StabilityScore
++ 0.15 * DistanceScore
+- PenaltyPoints
+
+Confidence classes:
+- HIGH: 80..100
+- MEDIUM: 60..79
+- LOW: 35..59
+- FALLBACK: 0..34
+
+Method cap rules:
+- Tangent projection capped at MEDIUM
+- 2D IncNearBitComp capped at MEDIUM by default
+- 3D Slide Dead Reckoning may reach HIGH only with strong interval evidence and valid local frame
+
+Primary method selection must:
+- compute all eligible methods
+- rank by confidence
+- apply tie-breaks by drilling context
+- expose alternates and reasons, not just winner
+
+---------------------------------------------------------------------
+14. FINAL STRUCTURAL WARNING
+---------------------------------------------------------------------
+
+The confidence model must not be allowed to become a cosmetic label.
+
+If scores are hand-tuned to make the preferred method win, the system stops being an estimator and becomes a narrative generator.
+
+Confidence must remain mechanically derived from evidence quality, geometry quality, freshness, stability, distance, and explicit penalties.
+
+End of document.
