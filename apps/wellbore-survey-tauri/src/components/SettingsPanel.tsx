@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { updateFirstBhaBitLead } from "../compute/bhaSurvey";
 import type { AppSettings, BHAConfig, Mode, SensorOrientation, ToolMode, WitsMappingRow, WitsMergeFieldRule } from "../data/types";
-import { defaultProjectionPolicy } from "../settings/defaults";
+import { defaultDerivationPolicy, defaultProjectionPolicy } from "../settings/defaults";
 
 interface Props {
   value: AppSettings;
@@ -81,6 +81,15 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
   const setQc = (patch: Partial<AppSettings["qc"]>) => onChange({ ...value, qc: { ...value.qc, ...patch } });
   const setProjection = (patch: Partial<AppSettings["projection"]>) =>
     onChange({ ...value, projection: { ...defaultProjectionPolicy, ...value.projection, ...patch } });
+  const setDerivation = (patch: Partial<typeof defaultDerivationPolicy>) =>
+    onChange({
+      ...value,
+      projection: {
+        ...defaultProjectionPolicy,
+        ...value.projection,
+        derivation: { ...defaultDerivationPolicy, ...value.projection?.derivation, ...patch }
+      }
+    });
   const patchBha = (idx: number, patch: Partial<BHAConfig>) => {
     const next = value.bhaConfigs.map((b, i) => (i === idx ? { ...b, ...patch } : b));
     let merged: AppSettings = { ...value, bhaConfigs: next };
@@ -247,6 +256,97 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
                 value={value.projection?.slideMinRpmForRotate ?? defaultProjectionPolicy.slideMinRpmForRotate}
                 onChange={(e) => setProjection({ slideMinRpmForRotate: Number(e.target.value) })}
               />
+            </label>
+            <label>
+              Stale signal threshold (ms)
+              <input
+                type="number"
+                value={value.projection?.staleSignalThresholdMs ?? defaultProjectionPolicy.staleSignalThresholdMs}
+                onChange={(e) => setProjection({ staleSignalThresholdMs: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Realtime window max rows
+              <input
+                type="number"
+                value={value.projection?.maxRealtimeWindowRows ?? defaultProjectionPolicy.maxRealtimeWindowRows}
+                onChange={(e) => setProjection({ maxRealtimeWindowRows: Math.max(10, Math.floor(Number(e.target.value))) })}
+              />
+            </label>
+          </div>
+          <h5>deriveRealtimeSignals / slide intervals</h5>
+          <div className="settings-grid">
+            <label>
+              Min stable slide samples
+              <input
+                type="number"
+                value={value.projection?.derivation?.minStableSlideSamples ?? defaultDerivationPolicy.minStableSlideSamples}
+                onChange={(e) => setDerivation({ minStableSlideSamples: Math.max(2, Math.floor(Number(e.target.value))) })}
+              />
+            </label>
+            <label>
+              Min slide duration (ms)
+              <input
+                type="number"
+                value={value.projection?.derivation?.minStableSlideDurationMs ?? defaultDerivationPolicy.minStableSlideDurationMs}
+                onChange={(e) => setDerivation({ minStableSlideDurationMs: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Min slide advance (m)
+              <input
+                type="number"
+                step="0.05"
+                value={value.projection?.derivation?.minStableSlideAdvanceM ?? defaultDerivationPolicy.minStableSlideAdvanceM}
+                onChange={(e) => setDerivation({ minStableSlideAdvanceM: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              TF stability max std (deg)
+              <input
+                type="number"
+                value={value.projection?.derivation?.tfStabilityToleranceDeg ?? defaultDerivationPolicy.tfStabilityToleranceDeg}
+                onChange={(e) => setDerivation({ tfStabilityToleranceDeg: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Max sample gap (ms)
+              <input
+                type="number"
+                value={value.projection?.derivation?.maxAllowedSampleGapMs ?? defaultDerivationPolicy.maxAllowedSampleGapMs}
+                onChange={(e) => setDerivation({ maxAllowedSampleGapMs: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Trim start / end samples
+              <span style={{ display: "flex", gap: 8 }}>
+                <input
+                  type="number"
+                  value={value.projection?.derivation?.slideDeltaStartTrimSamples ?? defaultDerivationPolicy.slideDeltaStartTrimSamples}
+                  onChange={(e) => setDerivation({ slideDeltaStartTrimSamples: Math.max(0, Math.floor(Number(e.target.value))) })}
+                />
+                <input
+                  type="number"
+                  value={value.projection?.derivation?.slideDeltaEndTrimSamples ?? defaultDerivationPolicy.slideDeltaEndTrimSamples}
+                  onChange={(e) => setDerivation({ slideDeltaEndTrimSamples: Math.max(0, Math.floor(Number(e.target.value))) })}
+                />
+              </span>
+            </label>
+            <label>
+              IncNearBitComp mode
+              <select
+                value={value.projection?.derivation?.compensationMode ?? defaultDerivationPolicy.compensationMode}
+                onChange={(e) =>
+                  setDerivation({
+                    compensationMode: e.target.value as (typeof defaultDerivationPolicy)["compensationMode"]
+                  })
+                }
+              >
+                <option value="TF_BEND_HEURISTIC">TF_BEND_HEURISTIC</option>
+                <option value="PASS_THROUGH_FLAGGED">PASS_THROUGH_FLAGGED</option>
+                <option value="NONE">NONE</option>
+                <option value="EMPIRICAL_RESPONSE_MODEL">EMPIRICAL_RESPONSE_MODEL</option>
+              </select>
             </label>
           </div>
           <h4>Anchor Station</h4>

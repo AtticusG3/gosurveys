@@ -46,6 +46,8 @@ function makeComputedRows(n: number): ComputedRow[] {
     projectionConfidenceClass: null,
     projectionConfidenceScore: null,
     projectionSelectionReason: null,
+    derivedRigState: null,
+    derivedAdvanceMdM: null,
     sidetrackId: 0,
     tieOnRowIdx: null,
     parentSidetrackId: null,

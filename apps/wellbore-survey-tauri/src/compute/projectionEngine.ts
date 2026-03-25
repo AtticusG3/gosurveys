@@ -4,7 +4,7 @@
  * formal_projection_method_contracts_and_confidence_scoring_model.txt.
  */
 
-import type { ComputedRow } from "../data/types";
+import type { DerivedRealtimeSignals, RigStateDerived, SlideIntervalDerived } from "./deriveRealtimeSignals";
 import { degToRad, radToDeg } from "./units";
 import {
   buildProjectionFrame,
@@ -90,6 +90,7 @@ export interface ProjectionResult {
 
 export interface ProjectionPolicyRuntime {
   maxProjectionAdvanceM: number;
+  maxAllowedSampleGapMs: number;
   trendMinRecentSurveys: number;
   trendMaxAziSpanDeg: number;
   inc2dBlendWeight: number;
@@ -477,43 +478,60 @@ export function projectIncNearBitComp2d(
   };
 }
 
-function slideContext(row: ComputedRow, policy: ProjectionPolicyRuntime, incSurveyDeg: number): {
+function selectSlideIntervalForProjection(
+  derived: DerivedRealtimeSignals,
+  evaluationTimeMs: number,
+  maxGapMs: number
+): { interval: SlideIntervalDerived | null; usedActive: boolean } {
+  if (derived.activeSlideInterval) {
+    return { interval: derived.activeSlideInterval, usedActive: true };
+  }
+  const last = derived.lastCompletedSlideInterval;
+  if (!last) return { interval: null, usedActive: false };
+  const ageMs = evaluationTimeMs - last.endTimeMs;
+  if (ageMs <= maxGapMs * 2) {
+    return { interval: last, usedActive: false };
+  }
+  return { interval: null, usedActive: false };
+}
+
+function slideContextFromDerived(
+  derived: DerivedRealtimeSignals,
+  evaluationTimeMs: number,
+  policy: ProjectionPolicyRuntime
+): {
   slideLike: boolean;
   toolfaceDeg: number | null;
   curvatureDegPer30m: number | null;
+  usedActiveInterval: boolean;
+  usedCompletedInterval: boolean;
 } {
-  const rpm = row.rpm;
-  const rop = row.ropMPerHr;
-  const drilling =
-    rop !== null &&
-    Number.isFinite(rop) &&
-    rop > policy.minRopMPerHrForDrilling &&
-    rpm !== null &&
-    Number.isFinite(rpm);
-  if (!drilling) {
-    return { slideLike: false, toolfaceDeg: null, curvatureDegPer30m: null };
+  const rs = derived.rigState.value;
+  const { interval, usedActive } = selectSlideIntervalForProjection(derived, evaluationTimeMs, policy.maxAllowedSampleGapMs);
+  if (!interval) {
+    return {
+      slideLike: false,
+      toolfaceDeg: null,
+      curvatureDegPer30m: null,
+      usedActiveInterval: false,
+      usedCompletedInterval: false
+    };
   }
-  const mid = 0.5 * (policy.slideMaxRpmForSlide + policy.slideMinRpmForRotate);
-  const rotateLike = rpm >= mid;
-  const slideLike = !rotateLike && rpm <= policy.slideMaxRpmForSlide;
-  const incSurvey = row.incComputedDeg ?? incSurveyDeg;
-  const incNb = row.nearBitIncDeg;
-  let curv: number | null = null;
-  if (
-    incSurvey !== null &&
-    incNb !== null &&
-    Number.isFinite(incSurvey) &&
-    Number.isFinite(incNb) &&
-    row.md !== null &&
-    row.cl !== null &&
-    row.cl > 0.01
-  ) {
-    curv = ((incNb - incSurvey) / row.cl) * 30;
+  const curv = interval.curvatureObservedDegPer30m;
+  const tf = interval.toolfaceAvgDeg;
+  let slideLike = false;
+  if (rs === "DRILLING_SLIDE") {
+    slideLike = true;
+  } else if (rs === "DRILLING_UNKNOWN" || rs === "DRILLING_ROTATE") {
+    const ageMs = evaluationTimeMs - interval.endTimeMs;
+    slideLike = usedActive || ageMs <= policy.maxAllowedSampleGapMs;
   }
   return {
     slideLike,
-    toolfaceDeg: row.toolfaceDeg,
-    curvatureDegPer30m: curv
+    toolfaceDeg: Number.isFinite(tf) ? tf : null,
+    curvatureDegPer30m: Number.isFinite(curv) ? curv : null,
+    usedActiveInterval: usedActive,
+    usedCompletedInterval: !usedActive && interval !== null
   };
 }
 
@@ -521,11 +539,13 @@ export function canRunSlide3d(
   advanceM: number | null,
   curvatureDegPer30m: number | null,
   toolfaceDeg: number | null,
-  slideLike: boolean
+  slideLike: boolean,
+  hasStabilizedSlideInterval: boolean
 ): ProjectionEligibility {
   const reasons: string[] = [];
   const warnings: string[] = [];
-  if (!slideLike) reasons.push("Rig sub-state not slide-like for slide_3d");
+  if (!hasStabilizedSlideInterval) reasons.push("No stabilized SlideInterval from deriveRealtimeSignals");
+  if (!slideLike) reasons.push("RigState not compatible with slide_3d");
   if (advanceM === null || !Number.isFinite(advanceM) || advanceM < 0) reasons.push("Invalid AdvanceMD");
   if (curvatureDegPer30m === null || !Number.isFinite(curvatureDegPer30m)) reasons.push("Missing CurvatureObserved");
   if (toolfaceDeg === null || !Number.isFinite(toolfaceDeg)) reasons.push("Missing ToolfaceAvg");
@@ -543,6 +563,8 @@ export function projectSlide3d(
   curvatureDegPer30m: number,
   toolfaceDeg: number,
   slideLike: boolean,
+  usedActiveInterval: boolean,
+  usedCompletedInterval: boolean,
   policy: ProjectionPolicyRuntime,
   vsaDeg: number
 ): ProjectionResult {
@@ -551,9 +573,11 @@ export function projectSlide3d(
   usage.usedAdvanceMd = true;
   usage.usedToolfaceAvg = true;
   usage.usedCurvatureObserved = true;
-  usage.usedActiveSlideInterval = slideLike;
+  usage.usedActiveSlideInterval = usedActiveInterval;
+  usage.usedCompletedSlideInterval = usedCompletedInterval;
 
-  const el = canRunSlide3d(advanceM, curvatureDegPer30m, toolfaceDeg, slideLike);
+  const hasInterval = usedActiveInterval || usedCompletedInterval;
+  const el = canRunSlide3d(advanceM, curvatureDegPer30m, toolfaceDeg, slideLike, hasInterval);
   const diag = emptyDiag();
   diag.advanceMdM = advanceM;
   diag.estimatedCurvatureDegPer30m = curvatureDegPer30m;
@@ -566,6 +590,9 @@ export function projectSlide3d(
   const penalties: PenaltyEntry[] = [];
   if (advanceM > policy.maxProjectionAdvanceM) {
     penalties.push({ code: "P03", points: 22, detail: "Advance beyond policy" });
+  }
+  if (usedCompletedInterval && !usedActiveInterval) {
+    penalties.push({ code: "P05", points: 12, detail: "Post-slide continuation using last completed interval only" });
   }
 
   const k = curvatureDegPer30mToRadPerM(curvatureDegPer30m);
@@ -592,8 +619,8 @@ export function projectSlide3d(
 
   const evidence = 95;
   const geom = frame ? 85 : 55;
-  const fresh = slideLike ? 88 : 60;
-  const stab = 80;
+  const fresh = usedActiveInterval ? 90 : usedCompletedInterval ? 72 : 55;
+  const stab = usedActiveInterval ? 85 : usedCompletedInterval ? 65 : 50;
   const distScore = 100 * Math.max(0, 1 - advanceM / Math.max(policy.maxProjectionAdvanceM, 1e-6));
   const { total, penalties: p2 } = scoreAssembly(evidence, geom, fresh, stab, distScore, penalties);
 
@@ -638,7 +665,9 @@ export interface ProjectionEngineInput {
     vsecM: number;
   };
   advanceM: number;
-  row: ComputedRow;
+  /** From deriveRealtimeSignals only; projection methods must not use raw row channels for slide/comp. */
+  derived: DerivedRealtimeSignals;
+  evaluationTimeMs: number;
   recentAccepted: Array<{ md: number; incDeg: number; aziDeg: number }>;
   policy: ProjectionPolicyRuntime;
   vsaDeg: number;
@@ -650,23 +679,19 @@ export interface ProjectionEngineOutput {
   selectionReason: string;
 }
 
-function nearBitCompDeg(row: ComputedRow, baseIncDeg: number, policy: ProjectionPolicyRuntime): number | null {
-  const raw = row.nearBitIncDeg;
-  if (raw === null || !Number.isFinite(raw)) {
-    return null;
-  }
-  const bend = policy.motorBendDeg;
-  const tf = row.toolfaceDeg;
-  if (bend !== null && Number.isFinite(bend) && tf !== null && Number.isFinite(tf)) {
-    const kb = policy.incNearBitCompKb;
-    return raw - kb * bend * Math.cos(degToRad(tf));
-  }
-  return raw;
+function incNearBitCompFromDerived(derived: DerivedRealtimeSignals): number | null {
+  const v = derived.incNearBitComp?.value;
+  if (v === null || v === undefined || !Number.isFinite(v)) return null;
+  return v;
+}
+
+function rigStateForTieBreak(derived: DerivedRealtimeSignals): RigStateDerived | null {
+  return derived.rigState.value;
 }
 
 export function runProjectionEngine(input: ProjectionEngineInput): ProjectionEngineOutput {
-  const { base, advanceM, row, recentAccepted, policy, vsaDeg } = input;
-  const slide = slideContext(row, policy, base.incDeg);
+  const { base, advanceM, derived, evaluationTimeMs, recentAccepted, policy, vsaDeg } = input;
+  const slideCtx = slideContextFromDerived(derived, evaluationTimeMs, policy);
 
   const tangent = projectTangent(
     base.md,
@@ -693,7 +718,7 @@ export function runProjectionEngine(input: ProjectionEngineInput): ProjectionEng
     policy,
     vsaDeg
   );
-  const incComp = nearBitCompDeg(row, base.incDeg, policy);
+  const incComp = incNearBitCompFromDerived(derived);
   const inc2d =
     incComp !== null
       ? projectIncNearBitComp2d(
@@ -718,9 +743,11 @@ export function runProjectionEngine(input: ProjectionEngineInput): ProjectionEng
     base.eastM,
     base.tvdM,
     advanceM,
-    slide.curvatureDegPer30m ?? 0,
-    slide.toolfaceDeg ?? 0,
-    slide.slideLike,
+    slideCtx.curvatureDegPer30m ?? 0,
+    slideCtx.toolfaceDeg ?? 0,
+    slideCtx.slideLike,
+    slideCtx.usedActiveInterval,
+    slideCtx.usedCompletedInterval,
     policy,
     vsaDeg
   );
@@ -740,10 +767,13 @@ export function runProjectionEngine(input: ProjectionEngineInput): ProjectionEng
 
   const slideRes = candidates.find((c) => c.methodId === "slide_3d");
   const trendRes = candidates.find((c) => c.methodId === "trend_n");
-  if (slide.slideLike && slideRes && trendRes && slideRes.confidence.totalScore + 5 >= trendRes.confidence.totalScore) {
+  const rs = rigStateForTieBreak(derived);
+  const rotating = rs === "DRILLING_ROTATE";
+  const sliding = rs === "DRILLING_SLIDE";
+  if (sliding && slideRes && trendRes && slideRes.confidence.totalScore + 5 >= trendRes.confidence.totalScore) {
     primary = slideRes;
     reason = "tie_break_prefer_slide_when_slide_like";
-  } else if (!slide.slideLike && trendRes && slideRes && trendRes.confidence.totalScore + 5 >= slideRes.confidence.totalScore) {
+  } else if (rotating && trendRes && slideRes && trendRes.confidence.totalScore + 5 >= slideRes.confidence.totalScore) {
     primary = trendRes;
     reason = "tie_break_prefer_trend_when_rotating";
   }

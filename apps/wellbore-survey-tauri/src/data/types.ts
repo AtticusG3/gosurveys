@@ -89,9 +89,23 @@ export interface BHAConfig {
   startSidetrackNumber?: number;
 }
 
+/** deriveRealtimeSignals / slide interval gates (canonical DerivationPolicy subset). */
+export interface DerivationPolicySettings {
+  minStableSlideSamples: number;
+  minStableSlideDurationMs: number;
+  minStableSlideAdvanceM: number;
+  tfStabilityToleranceDeg: number;
+  maxAllowedSampleGapMs: number;
+  slideDeltaStartTrimSamples: number;
+  slideDeltaEndTrimSamples: number;
+  compensationMode: "NONE" | "PASS_THROUGH_FLAGGED" | "TF_BEND_HEURISTIC" | "EMPIRICAL_RESPONSE_MODEL";
+}
+
 /** Runtime policy for bit projection engine (canonical ProjectionPolicy subset). */
 export interface ProjectionPolicySettings {
   maxAdvanceM: number;
+  staleSignalThresholdMs: number;
+  maxRealtimeWindowRows: number;
   trendMinRecentSurveys: number;
   trendMaxAziSpanDeg: number;
   inc2dBlendWeight: number;
@@ -100,6 +114,7 @@ export interface ProjectionPolicySettings {
   minRopMPerHrForDrilling: number;
   /** k_b in IncNearBitComp = IncNearBitRaw - k_b * Bend * cos(TF) */
   incNearBitCompKb: number;
+  derivation: DerivationPolicySettings;
 }
 
 /** Global options for flow-off lookback and pump-derived flow detection (hysteresis). */
@@ -242,6 +257,10 @@ export interface ComputedRow extends RawRow {
   projectionConfidenceClass: string | null;
   projectionConfidenceScore: number | null;
   projectionSelectionReason: string | null;
+  /** Derived rig state from deriveRealtimeSignals (canonical layer). */
+  derivedRigState: string | null;
+  /** AdvanceMD from deriveRealtimeSignals when valid. */
+  derivedAdvanceMdM: number | null;
   sidetrackId: number;
   /** Parent survey row index used as the sidetrack chain anchor. */
   tieOnRowIdx: number | null;

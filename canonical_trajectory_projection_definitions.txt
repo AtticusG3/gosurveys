@@ -1979,6 +1979,12 @@ Pure frame math (survey/projection_frame.go):
   High-side / cross-side / toolface direction helpers for 3D slide
   dead reckoning and orthogonality checks (risk-controls spec).
 
+deriveRealtimeSignals implementation (apps/wellbore-survey-tauri):
+  apps/wellbore-survey-tauri/src/compute/deriveRealtimeSignals.ts
+  Builds DerivedRealtimeSignals from a time-ordered RealtimeWindow
+  (recent ComputedRow slice per sidetrack), including slide interval
+  detection, AdvanceMD, RigState, and IncNearBitComp per DerivationPolicy.
+
 7.2 Conventions locked to minimum-curvature package
 -----------------------------------------------------
 
