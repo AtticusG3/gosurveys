@@ -1,4 +1,15 @@
-import type { AppSettings } from "../data/types";
+import type { AppSettings, ProjectionPolicySettings } from "../data/types";
+
+export const defaultProjectionPolicy: ProjectionPolicySettings = {
+  maxAdvanceM: 200,
+  trendMinRecentSurveys: 3,
+  trendMaxAziSpanDeg: 45,
+  inc2dBlendWeight: 0.65,
+  slideMaxRpmForSlide: 20,
+  slideMinRpmForRotate: 45,
+  minRopMPerHrForDrilling: 0.25,
+  incNearBitCompKb: 1
+};
 
 const defaultBhaId = "bha-default-1";
 
@@ -46,12 +57,14 @@ export const defaultSettings: AppSettings = {
     bySign: 1,
     bzSign: 1
   },
+  projection: { ...defaultProjectionPolicy },
   bhaConfigs: [
     {
       id: defaultBhaId,
       name: "BHA 1",
       bitLeadM: 0,
       gammaLeadM: 0,
+      motorBendDeg: null,
       toolMode: "flow-on",
       sensorOrientation: {
         gxSign: -1,

@@ -47,6 +47,7 @@ function row(rowIndex: number, patch: Partial<RawRow>): RawRow {
     incDeg: 10,
     aziDeg: 20,
     toolfaceDeg: null,
+    nearBitIncDeg: null,
     source: "csv",
     ...patch
   };

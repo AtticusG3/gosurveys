@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { updateFirstBhaBitLead } from "../compute/bhaSurvey";
 import type { AppSettings, BHAConfig, Mode, SensorOrientation, ToolMode, WitsMappingRow, WitsMergeFieldRule } from "../data/types";
+import { defaultProjectionPolicy } from "../settings/defaults";
 
 interface Props {
   value: AppSettings;
@@ -78,6 +79,8 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
   const setAnchor = (patch: Partial<AppSettings["anchor"]>) => onChange({ ...value, anchor: { ...value.anchor, ...patch } });
   const setGeo = (patch: Partial<AppSettings["geomagnetic"]>) => onChange({ ...value, geomagnetic: { ...value.geomagnetic, ...patch } });
   const setQc = (patch: Partial<AppSettings["qc"]>) => onChange({ ...value, qc: { ...value.qc, ...patch } });
+  const setProjection = (patch: Partial<AppSettings["projection"]>) =>
+    onChange({ ...value, projection: { ...defaultProjectionPolicy, ...value.projection, ...patch } });
   const patchBha = (idx: number, patch: Partial<BHAConfig>) => {
     const next = value.bhaConfigs.map((b, i) => (i === idx ? { ...b, ...patch } : b));
     let merged: AppSettings = { ...value, bhaConfigs: next };
@@ -97,6 +100,7 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
       name: "BHA 1",
       bitLeadM: 0,
       gammaLeadM: 0,
+      motorBendDeg: null,
       toolMode: "flow-on",
       sensorOrientation: { ...value.sensorOrientation },
       startMode: "datetime",
@@ -184,6 +188,65 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
                 onChange={(e) => set("enableFallbackSurveys", e.target.checked)}
               />
               Enable Fallback Surveys
+            </label>
+          </div>
+          <h4>Bit projection</h4>
+          <p className="mapping-help">
+            Short-horizon projection from the last accepted survey (tangent, trend, 2D near-bit blend, 3D slide). See
+            canonical_trajectory_projection_definitions.txt in the repo root.
+          </p>
+          <div className="settings-grid">
+            <label>
+              Max advance (m)
+              <input
+                type="number"
+                value={value.projection?.maxAdvanceM ?? defaultProjectionPolicy.maxAdvanceM}
+                onChange={(e) => setProjection({ maxAdvanceM: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Trend min surveys
+              <input
+                type="number"
+                value={value.projection?.trendMinRecentSurveys ?? defaultProjectionPolicy.trendMinRecentSurveys}
+                onChange={(e) => setProjection({ trendMinRecentSurveys: Math.max(2, Math.floor(Number(e.target.value))) })}
+              />
+            </label>
+            <label>
+              2D IncNearBit blend weight
+              <input
+                type="number"
+                step="0.05"
+                min={0}
+                max={1}
+                value={value.projection?.inc2dBlendWeight ?? defaultProjectionPolicy.inc2dBlendWeight}
+                onChange={(e) => setProjection({ inc2dBlendWeight: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              TF-bend k_b
+              <input
+                type="number"
+                step="0.05"
+                value={value.projection?.incNearBitCompKb ?? defaultProjectionPolicy.incNearBitCompKb}
+                onChange={(e) => setProjection({ incNearBitCompKb: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Slide max RPM
+              <input
+                type="number"
+                value={value.projection?.slideMaxRpmForSlide ?? defaultProjectionPolicy.slideMaxRpmForSlide}
+                onChange={(e) => setProjection({ slideMaxRpmForSlide: Number(e.target.value) })}
+              />
+            </label>
+            <label>
+              Rotate min RPM
+              <input
+                type="number"
+                value={value.projection?.slideMinRpmForRotate ?? defaultProjectionPolicy.slideMinRpmForRotate}
+                onChange={(e) => setProjection({ slideMinRpmForRotate: Number(e.target.value) })}
+              />
             </label>
           </div>
           <h4>Anchor Station</h4>
@@ -338,6 +401,18 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
                     type="number"
                     value={bhaList[bhaTab].gammaLeadM}
                     onChange={(e) => patchBha(bhaTab, { gammaLeadM: Number(e.target.value) })}
+                  />
+                </label>
+                <label>
+                  Motor bend (deg)
+                  <input
+                    type="number"
+                    value={bhaList[bhaTab].motorBendDeg ?? ""}
+                    placeholder="optional"
+                    onChange={(e) => {
+                      const v = e.target.value.trim();
+                      patchBha(bhaTab, { motorBendDeg: v === "" || Number.isNaN(Number(v)) ? null : Number(v) });
+                    }}
                   />
                 </label>
                 <label>

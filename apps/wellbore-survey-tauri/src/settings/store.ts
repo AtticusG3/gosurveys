@@ -1,5 +1,5 @@
-import type { AppSettings, BHAConfig, SurveyDepthSettings } from "../data/types";
-import { defaultSettings } from "./defaults";
+import type { AppSettings, BHAConfig, ProjectionPolicySettings, SurveyDepthSettings } from "../data/types";
+import { defaultProjectionPolicy, defaultSettings } from "./defaults";
 
 const SETTINGS_KEY = "wellbore-survey-mvp-settings-v1";
 
@@ -34,6 +34,12 @@ export function loadSettings(): AppSettings {
               name: typeof b.name === "string" && b.name.trim() !== "" ? b.name : `BHA ${i + 1}`,
               bitLeadM: Number.isFinite(b.bitLeadM) ? Number(b.bitLeadM) : def.bitLeadM,
               gammaLeadM: Number.isFinite(b.gammaLeadM) ? Number(b.gammaLeadM) : def.gammaLeadM,
+              motorBendDeg:
+                b.motorBendDeg === null || b.motorBendDeg === undefined
+                  ? def.motorBendDeg ?? null
+                  : Number.isFinite(b.motorBendDeg)
+                    ? Number(b.motorBendDeg)
+                    : null,
               toolMode:
                 b.toolMode === "flow-off" || b.toolMode === "em" || b.toolMode === "flow-on" ? b.toolMode : def.toolMode,
               sensorOrientation: {
@@ -48,6 +54,36 @@ export function loadSettings(): AppSettings {
         : [{ ...defaultSettings.bhaConfigs[0], bitLeadM: legacyBitLead, sensorOrientation: { ...legacySo } }];
 
     const parsedSurveyDepth = parsed.surveyDepth as Partial<SurveyDepthSettings> | undefined;
+    const parsedProjection = parsed.projection as Partial<ProjectionPolicySettings> | undefined;
+    const mergedProjection: ProjectionPolicySettings = {
+      ...defaultProjectionPolicy,
+      ...(parsedProjection ?? {}),
+      maxAdvanceM: Number.isFinite(parsedProjection?.maxAdvanceM)
+        ? Number(parsedProjection!.maxAdvanceM)
+        : defaultProjectionPolicy.maxAdvanceM,
+      trendMinRecentSurveys: Number.isFinite(parsedProjection?.trendMinRecentSurveys)
+        ? Math.max(2, Math.floor(Number(parsedProjection!.trendMinRecentSurveys)))
+        : defaultProjectionPolicy.trendMinRecentSurveys,
+      trendMaxAziSpanDeg: Number.isFinite(parsedProjection?.trendMaxAziSpanDeg)
+        ? Number(parsedProjection!.trendMaxAziSpanDeg)
+        : defaultProjectionPolicy.trendMaxAziSpanDeg,
+      inc2dBlendWeight: Number.isFinite(parsedProjection?.inc2dBlendWeight)
+        ? Number(parsedProjection!.inc2dBlendWeight)
+        : defaultProjectionPolicy.inc2dBlendWeight,
+      slideMaxRpmForSlide: Number.isFinite(parsedProjection?.slideMaxRpmForSlide)
+        ? Number(parsedProjection!.slideMaxRpmForSlide)
+        : defaultProjectionPolicy.slideMaxRpmForSlide,
+      slideMinRpmForRotate: Number.isFinite(parsedProjection?.slideMinRpmForRotate)
+        ? Number(parsedProjection!.slideMinRpmForRotate)
+        : defaultProjectionPolicy.slideMinRpmForRotate,
+      minRopMPerHrForDrilling: Number.isFinite(parsedProjection?.minRopMPerHrForDrilling)
+        ? Number(parsedProjection!.minRopMPerHrForDrilling)
+        : defaultProjectionPolicy.minRopMPerHrForDrilling,
+      incNearBitCompKb: Number.isFinite(parsedProjection?.incNearBitCompKb)
+        ? Number(parsedProjection!.incNearBitCompKb)
+        : defaultProjectionPolicy.incNearBitCompKb
+    };
+
     const mergedSurveyDepth: SurveyDepthSettings = {
       ...defaultSettings.surveyDepth,
       ...(parsedSurveyDepth ?? {}),
@@ -76,6 +112,7 @@ export function loadSettings(): AppSettings {
       },
       sensorOrientation: { ...defaultSettings.sensorOrientation, ...(parsed.sensorOrientation ?? {}) },
       bhaConfigs: mergedBha,
+      projection: mergedProjection,
       surveyDepth: mergedSurveyDepth,
       qc: { ...defaultSettings.qc, ...(parsed.qc ?? {}) },
       csvMapping: { ...defaultSettings.csvMapping, ...(parsed.csvMapping ?? {}) },

@@ -72,6 +72,7 @@ function sensorRow(i: number, md: number): RawRow {
     incDeg: 12 + (i % 10) * 0.05,
     aziDeg: 33,
     toolfaceDeg: null,
+    nearBitIncDeg: null,
     source: "csv"
   };
 }
@@ -148,6 +149,7 @@ bench(
         incDeg: 10 + i * 0.01,
         aziDeg: 20 + i * 0.01,
         toolfaceDeg: null,
+        nearBitIncDeg: null,
         source: "csv"
       });
     }
