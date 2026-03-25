@@ -4,8 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Command } from "@tauri-apps/plugin-shell";
 import ReactMarkdown from "react-markdown";
-import { parseCsvToRows } from "./data/csv";
-import { processRows } from "./compute/pipeline";
+import { endWitsStreamSession, ingestCsvFile, ingestWitsMergedFrames, persistIngestNow, runDownstreamFromStore } from "./ingest/ingestEngine";
 import { DataGrid, type GridColumn } from "./components/DataGrid";
 import { PlaybackControls } from "./components/PlaybackControls";
 import { PlotPanels } from "./components/PlotPanels";
@@ -13,8 +12,7 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { StatusPanel } from "./components/StatusPanel";
 import { SidetrackLineageDiagram } from "./components/SidetrackLineageDiagram";
 import { loadSettings, saveSettings } from "./settings/store";
-import type { ComputedRow, RawRow, WitsRecord } from "./data/types";
-import { mapWitsFrameToRow } from "./data/wits";
+import type { ComputedRow, WitsRecord } from "./data/types";
 import { buildWitsMergePolicy, WitsFrameMergeCache } from "./data/witsMerge";
 
 type TabId = "main" | "projections" | "settings" | "help";
@@ -118,7 +116,6 @@ function sidetrackName(sidetrackId: number): string {
 export default function App(): JSX.Element {
   const isNativeTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const [settings, setSettings] = useState(loadSettings());
-  const [rawRows, setRawRows] = useState<RawRow[]>([]);
   const [rows, setRows] = useState<ComputedRow[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const [current, setCurrent] = useState(0);
@@ -129,7 +126,6 @@ export default function App(): JSX.Element {
   const [activeSurveySidetrackId, setActiveSurveySidetrackId] = useState<number | null>(null);
   const timer = useRef<number | null>(null);
   const witsFlushTimer = useRef<number | null>(null);
-  const witsIndexRef = useRef(0);
   const witsMergeCacheRef = useRef(new WitsFrameMergeCache(buildWitsMergePolicy(settings)));
   const witsMergePolicyRef = useRef(JSON.stringify(buildWitsMergePolicy(settings)));
   const settingsRef = useRef(settings);
@@ -143,6 +139,14 @@ export default function App(): JSX.Element {
     saveSettings(settings);
     settingsRef.current = settings;
   }, [settings]);
+
+  useEffect(() => {
+    const onUnload = (): void => {
+      void persistIngestNow();
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => window.removeEventListener("beforeunload", onUnload);
+  }, []);
 
   useEffect(() => {
     if (!import.meta.env.DEV && isNativeTauri) {
@@ -163,23 +167,15 @@ export default function App(): JSX.Element {
 
       const appendMergedFrames = (mergedFrames: WitsRecord[][], activeSettings = settingsRef.current): void => {
         if (mergedFrames.length === 0) return;
-        setRawRows((prev) => {
-          const nextRaw = [...prev];
-          for (const frame of mergedFrames) {
-            const row = mapWitsFrameToRow(
-              frame,
-              activeSettings.witsMappings,
-              witsIndexRef.current,
-              activeSettings.csvSentinels
-            );
-            witsIndexRef.current += 1;
-            nextRaw.push(row);
-          }
-          void processRows(settingsRef.current, nextRaw).then((result) => {
+        const label = `${activeSettings.witsHost}:${activeSettings.witsPort}`;
+        void ingestWitsMergedFrames(activeSettings, mergedFrames, Date.now(), label).then((ingest) => {
+          void runDownstreamFromStore(activeSettings, ingest.sessionId).then((result) => {
             setRows(result.rows);
             setErrors((old) => [...old, ...result.errors].slice(-100));
+            if (ingest.rejected > 0) {
+              setErrors((old) => [...old, `ingest_rejected ${ingest.rejected} frame(s)`].slice(-100));
+            }
           });
-          return nextRaw;
         });
       };
 
@@ -199,6 +195,7 @@ export default function App(): JSX.Element {
         if (!connected) {
           appendMergedFrames(witsMergeCacheRef.current.flushAll());
           clearWitsFlushTimer();
+          void endWitsStreamSession();
         }
       });
       const offLog = await listen<string>("wits-log", (evt) => {
@@ -328,12 +325,15 @@ export default function App(): JSX.Element {
     return out;
   }, [visibleRows, rows]);
 
-  const processCsvText = async (text: string): Promise<void> => {
-    const parsed = parseCsvToRows(text, settings.csvMapping, settings.csvSentinels);
-    setRawRows(parsed);
-    const result = await processRows(settings, parsed);
+  const processCsvText = async (text: string, sourceLabel: string): Promise<void> => {
+    const ingest = await ingestCsvFile(settings, text, sourceLabel);
+    const result = await runDownstreamFromStore(settings, ingest.sessionId);
     setRows(result.rows);
-    setErrors(result.errors);
+    const nextErrors = [...result.errors];
+    if (ingest.rejected > 0) {
+      nextErrors.push(`ingest_rejected ${ingest.rejected} row(s)`);
+    }
+    setErrors(nextErrors);
     setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
   };
 
@@ -345,7 +345,7 @@ export default function App(): JSX.Element {
           return;
         }
         const text = await invoke<string>("read_text_file", { path });
-        await processCsvText(text);
+        await processCsvText(text, path);
         return;
       }
       csvFileInputRef.current?.click();
@@ -388,7 +388,7 @@ export default function App(): JSX.Element {
     }
     try {
       const text = await file.text();
-      await processCsvText(text);
+      await processCsvText(text, file.name || "upload.csv");
     } catch (err) {
       pushError(`read_csv_file_failed ${String(err)}`);
     } finally {

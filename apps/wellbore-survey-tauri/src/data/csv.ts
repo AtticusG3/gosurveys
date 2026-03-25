@@ -42,7 +42,19 @@ function parseCsvLine(line: string): string[] {
   return out;
 }
 
-export function parseCsvToRows(csvText: string, mapping: ColumnMapping, sentinels: number[]): RawRow[] {
+export interface CsvParsedRow {
+  /** 0-based data row index (excludes header) */
+  rowIndex: number;
+  /** Original physical line including commas */
+  rawLine: string;
+  row: RawRow;
+}
+
+export function parseCsvToRowsWithRaw(
+  csvText: string,
+  mapping: ColumnMapping,
+  sentinels: number[]
+): CsvParsedRow[] {
   const lines = csvText.replace(/\r\n/g, "\n").split("\n").filter((v) => v.length > 0);
   if (lines.length < 2) {
     return [];
@@ -70,34 +82,43 @@ export function parseCsvToRows(csvText: string, mapping: ColumnMapping, sentinel
     return cols[i] ?? "";
   };
 
-  const rows: RawRow[] = [];
+  const out: CsvParsedRow[] = [];
   for (let i = 1; i < lines.length; i += 1) {
-    const cols = parseCsvLine(lines[i]);
+    const rawLine = lines[i];
+    const cols = parseCsvLine(rawLine);
     const date = getCell(cols, mapping.date).trim();
     const time = getCell(cols, mapping.time).trim();
-    rows.push({
+    out.push({
       rowIndex: i - 1,
-      timestamp: `${date} ${time}`.trim(),
-      holeDepthM: parseNumber(getCell(cols, mapping.holeDepthM), sentinels),
-      bitDepthM: parseNumber(getCell(cols, mapping.bitDepthM), sentinels),
-      ropMPerHr: parseNumber(getCell(cols, mapping.ropMPerHr), sentinels),
-      rpm: parseNumber(getCell(cols, mapping.rpm), sentinels),
-      torque: parseNumber(getCell(cols, mapping.torque), sentinels),
-      pumpRate1Lpm: parseNumber(getCell(cols, mapping.pumpRate1Lpm), sentinels),
-      pumpRate2Lpm: parseNumber(getCell(cols, mapping.pumpRate2Lpm), sentinels),
-      pumpRate3Lpm: parseNumber(getCell(cols, mapping.pumpRate3Lpm), sentinels),
-      pumpRateTotalLpm: parseNumber(getCell(cols, mapping.pumpRateTotalLpm), sentinels),
-      gx: parseNumber(getCell(cols, mapping.gx), sentinels),
-      gy: parseNumber(getCell(cols, mapping.gy), sentinels),
-      gz: parseNumber(getCell(cols, mapping.gz), sentinels),
-      bx: parseNumber(getCell(cols, mapping.bx), sentinels),
-      by: parseNumber(getCell(cols, mapping.by), sentinels),
-      bz: parseNumber(getCell(cols, mapping.bz), sentinels),
-      incDeg: parseNumber(getCell(cols, mapping.inclinationDeg), sentinels),
-      aziDeg: parseNumber(getCell(cols, mapping.azimuthDeg), sentinels),
-      toolfaceDeg: parseNumber(getCell(cols, mapping.toolfaceDeg), sentinels),
-      source: "csv"
+      rawLine,
+      row: {
+        rowIndex: i - 1,
+        timestamp: `${date} ${time}`.trim(),
+        holeDepthM: parseNumber(getCell(cols, mapping.holeDepthM), sentinels),
+        bitDepthM: parseNumber(getCell(cols, mapping.bitDepthM), sentinels),
+        ropMPerHr: parseNumber(getCell(cols, mapping.ropMPerHr), sentinels),
+        rpm: parseNumber(getCell(cols, mapping.rpm), sentinels),
+        torque: parseNumber(getCell(cols, mapping.torque), sentinels),
+        pumpRate1Lpm: parseNumber(getCell(cols, mapping.pumpRate1Lpm), sentinels),
+        pumpRate2Lpm: parseNumber(getCell(cols, mapping.pumpRate2Lpm), sentinels),
+        pumpRate3Lpm: parseNumber(getCell(cols, mapping.pumpRate3Lpm), sentinels),
+        pumpRateTotalLpm: parseNumber(getCell(cols, mapping.pumpRateTotalLpm), sentinels),
+        gx: parseNumber(getCell(cols, mapping.gx), sentinels),
+        gy: parseNumber(getCell(cols, mapping.gy), sentinels),
+        gz: parseNumber(getCell(cols, mapping.gz), sentinels),
+        bx: parseNumber(getCell(cols, mapping.bx), sentinels),
+        by: parseNumber(getCell(cols, mapping.by), sentinels),
+        bz: parseNumber(getCell(cols, mapping.bz), sentinels),
+        incDeg: parseNumber(getCell(cols, mapping.inclinationDeg), sentinels),
+        aziDeg: parseNumber(getCell(cols, mapping.azimuthDeg), sentinels),
+        toolfaceDeg: parseNumber(getCell(cols, mapping.toolfaceDeg), sentinels),
+        source: "csv"
+      }
     });
   }
-  return rows;
+  return out;
+}
+
+export function parseCsvToRows(csvText: string, mapping: ColumnMapping, sentinels: number[]): RawRow[] {
+  return parseCsvToRowsWithRaw(csvText, mapping, sentinels).map((p) => p.row);
 }
