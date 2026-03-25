@@ -1,0 +1,220 @@
+Trajectory Projection System – Critical Risk Mitigation Specification
+
+This document defines REQUIRED controls to address four structural
+failure modes:
+
+1)  Near-Vertical Degeneracy
+2)  Telemetry Time–Depth Misalignment
+3)  Sign Convention Drift
+4)  Unit Consistency Leakage (deg vs rad)
+
+These are not optional improvements. They are mandatory to maintain
+physical correctness.
+
+  -----------------------------
+  1. NEAR-VERTICAL DEGENERACY
+  -----------------------------
+
+Problem: High-side vector becomes undefined when inclination → 0°
+because gravity projection collapses.
+
+Mathematical failure: H = normalize(V_down - (V_down · T)T)
+
+When T ≈ V_down: V_down · T ≈ 1 → H ≈ 0 vector → division instability
+
+Required Solution: Dual-Frame Fallback
+
+1.1 Threshold Definition Let: I = IncSurvey (radians)
+
+Degeneracy condition: |sin(I)| < ε
+
+Recommended: ε = sin(2°) ≈ 0.035
+
+1.2 Fallback Frame
+
+If degeneracy triggered:
+
+Primary frame (gravity-based) is replaced with azimuth-based frame:
+
+Define: North = (0,1,0) East = (1,0,0)
+
+Projected horizontal direction: H_fallback = normalize( projection of T
+onto horizontal plane rotated 90° )
+
+Alternative robust method:
+
+C = normalize( T × North ) H = normalize( C × T )
+
+This ensures: - H ⟂ T - C ⟂ both
+
+1.3 Blended Transition (avoid discontinuity)
+
+Define blending weight: w = clamp( |sin(I)| / ε , 0 → 1 )
+
+Final high-side: H_final = normalize( w * H_gravity + (1-w) * H_fallback
+)
+
+This prevents snapping behaviour near vertical.
+
+  -----------------------------------------
+  2. TELEMETRY TIME–DEPTH ALIGNMENT MODEL
+  -----------------------------------------
+
+Problem: Near-bit measurements are time-delayed relative to physical
+drilling position.
+
+Without correction: ΔInc is attributed to wrong MD → curvature
+distortion.
+
+2.1 Model Components
+
+Let: t_sample = telemetry timestamp
+t_now = evaluation time
+v_drill = instantaneous ROP (m/s)
+Δt_lag = telemetry lag (seconds)
+
+Estimated depth offset: ΔMD_lag = v_drill * Δt_lag
+
+2.2 Lag Estimation Methods
+
+Option A (fixed): Δt_lag = constant (e.g. 5–10 s)
+
+Option B (dynamic): Δt_lag = t_receive - t_sample
+
+Option C (best): Cross-correlate: - DepthBit changes - Signal response
+
+2.3 Corrected Depth Attribution
+
+For each sample:
+
+MD_corrected = DepthBit_sample - ΔMD_lag
+
+All slide interval calculations MUST use: MD_corrected, not raw
+DepthBit.
+
+2.4 Constraint
+
+If lag uncertainty > threshold: → degrade CurvatureObserved quality
+
+  --------------------------------
+  3. SIGN CONVENTION ENFORCEMENT
+  --------------------------------
+
+Problem: Sign errors (TF direction, curvature direction, coordinate
+axes) produce visually plausible but wrong trajectories.
+
+3.1 Canonical Definitions (LOCKED)
+
+-   Azimuth: clockwise from North
+-   Inclination: 0° = vertical down
+-   Toolface: clockwise looking downhole
+-   Coordinate system: Right-handed (North, East, Down)
+
+3.2 Unit Vector Definitions
+
+Tangent: T = (sin(I)cos(A), sin(I)sin(A), cos(I))
+
+3.3 Enforcement Tests (MANDATORY)
+
+Test 1: Straight Hole Input: I = 0° Expected: No lateral displacement
+
+Test 2: Pure Build TF = 0° Expected: Increase inclination only
+
+Test 3: Pure Drop TF = 180° Expected: Decrease inclination
+
+Test 4: Pure Turn TF = 90° Expected: Azimuth change only
+
+3.4 Runtime Assertion
+
+Dot product validation:
+
+|T · H| ≈ 0
+|T · C| ≈ 0
+|H · C| ≈ 0
+
+If violated: → reject frame
+
+3.5 Cross Product Orientation
+
+Ensure: C = T × H
+
+NOT: H × T
+
+Sign flip here = catastrophic silent error.
+
+  ---------------------------------
+  4. UNIT CONSISTENCY ENFORCEMENT
+  ---------------------------------
+
+Problem: Mixing degrees and radians silently corrupts curvature and
+integration.
+
+4.1 Rule
+
+ALL internal math MUST use radians.
+
+4.2 Explicit Conversion Layer
+
+degToRad(x) = x * π / 180
+radToDeg(x) = x * 180 / π
+
+4.3 Type Enforcement (MANDATORY)
+
+Never use raw number for angles.
+
+Example:
+
+type Degrees = Brand<number,“Degrees”> type Radians =
+Brand<number,“Radians”>
+
+4.4 Forbidden Patterns
+
+-   Passing Degrees into trig functions
+-   Mixing deg/30m with rad/m without conversion
+
+4.5 Runtime Guards
+
+Before trig:
+
+assert(|value| < 2π * 10)
+
+If value > 360: → likely degrees leak
+
+4.6 Curvature Consistency
+
+If: CurvatureObserved (deg/30m)
+
+Convert before integration:
+
+K_rad_per_m = (CurvatureObserved * π/180) / 30
+
+  ---------------------------------
+  5. SYSTEM ENFORCEMENT CHECKLIST
+  ---------------------------------
+
+Every projection cycle MUST:
+
+1.  Check degeneracy condition
+2.  Apply frame blending if needed
+3.  Apply telemetry lag correction
+4.  Validate orthonormal frame
+5.  Convert all angles to radians
+6.  Assert unit sanity
+7.  Validate curvature magnitude bounds
+
+  --------------------------------------
+  6. FAILURE CONSEQUENCES (IF IGNORED)
+  --------------------------------------
+
+-   Near-vertical instability → random lateral jumps
+-   Lag misalignment → false build/drop detection
+-   Sign errors → mirrored trajectories
+-   Unit leaks → exponential divergence
+
+All four failure modes produce outputs that LOOK plausible.
+
+That is why they must be explicitly guarded.
+
+------------------------------------------------------------------------
+
+END OF DOCUMENT
