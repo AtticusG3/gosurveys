@@ -1,0 +1,135 @@
+Trajectory Projection System Specification
+=========================================
+
+1. Objective
+------------
+This system estimates the real-time position and trajectory of a drilling bit using a combination of:
+- Authoritative survey data (IncSurvey, AziSurvey, PosSurvey)
+- Real-time telemetry (IncNearBitRaw, ToolfaceRaw, DepthBit)
+- Derived signals (IncNearBitDelta, ToolfaceAvg, CurvatureObserved)
+
+The goal is to produce physically consistent, auditable projections while explicitly separating signal quality layers.
+
+2. Core Principle
+-----------------
+We do NOT treat real-time measurements as truth.
+We treat them as signals from which we derive physically meaningful behaviour.
+
+Projection = Survey Truth + Derived Behaviour Over AdvanceMD
+
+3. Key Formula Groups
+---------------------
+
+3.1 AdvanceMD
+-------------
+AdvanceMD = DepthBit_now - DepthBit_survey
+
+Constraint:
+AdvanceMD >= 0
+
+3.2 Near-Bit Compensation
+-------------------------
+IncNearBitComp = IncNearBitRaw - k_b * Bend * cos(TF)
+
+Where:
+- TF = toolface (radians)
+- Bend = motor bend angle
+- k_b = empirical coefficient
+
+3.3 Slide Interval Detection
+----------------------------
+A sample is valid for slide if:
+- onBottom = true
+- pumpsOn = true
+- ROP > threshold
+- RPM <= slide threshold
+
+Interval must satisfy:
+- duration >= minDuration
+- advance >= minAdvance
+- TF stability
+
+Circular mean:
+TF_avg = atan2(Σ sinθ, Σ cosθ)
+
+Circular deviation:
+σ = sqrt(-2 ln(R)), where R = sqrt(X̄² + Ȳ²)
+
+3.4 Inclination Delta
+---------------------
+IncNearBitDelta = median(end segment) - median(start segment)
+
+3.5 Curvature
+-------------
+CurvatureObserved = IncNearBitDelta / AdvanceMD
+
+Converted:
+Curvature_deg_per_30m = (ΔInc / ΔMD) * 30
+
+3.6 Local Frame Construction
+----------------------------
+T = tangent vector
+
+High-side:
+H = normalize(V_down - (V_down · T) T)
+
+Cross-side:
+C = T × H
+
+Direction:
+D = cos(TF)H + sin(TF)C
+
+3.7 Curvature Vector
+--------------------
+CurvatureVector = K * D
+
+3.8 Dead Reckoning Integration
+------------------------------
+T_(n+1) = normalize(T_n + K * D * Δs)
+P_(n+1) = P_n + T_(n+1) * Δs
+
+4. Projection Methods
+---------------------
+
+4.1 Tangent Projection
+P = P0 + T0 * L
+
+4.2 Trend Projection
+Linear regression:
+b = Σ((MD - mean)(Inc - mean)) / Σ((MD - mean)^2)
+
+IncProj = IncSurvey + b * L
+
+4.3 2D Near-Bit Projection
+IncProj = (1 - w) * IncSurvey + w * IncNearBitComp
+
+4.4 3D Slide Projection
+Uses:
+- CurvatureObserved
+- ToolfaceAvg
+- Local frame
+
+5. System Architecture
+----------------------
+
+Layers:
+1. Survey (truth)
+2. Raw telemetry (input)
+3. Derived signals (interpretation)
+4. Projection (output)
+
+6. Failure Modes
+----------------
+- Frame ambiguity (TF or coordinate system mismatch)
+- Near-vertical instability (high-side undefined)
+- Telemetry lag
+- Noise misinterpreted as curvature
+
+7. References
+-------------
+- Minimum Curvature Method (industry standard)
+- ISCWSA error modeling framework
+- Circular statistics (Fisher, 1993)
+- Directional drilling fundamentals (Bourgoyne et al.)
+
+End of document.
