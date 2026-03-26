@@ -30,6 +30,7 @@ function row(partial: Partial<RawRow> & Pick<RawRow, "rowIndex">): RawRow {
     incDeg: partial.incDeg ?? null,
     aziDeg: partial.aziDeg ?? null,
     toolfaceDeg: partial.toolfaceDeg ?? null,
+    nearBitIncDeg: partial.nearBitIncDeg ?? null,
     source: partial.source ?? "csv"
   };
 }
@@ -46,6 +47,13 @@ function computedFromRaw(r: RawRow): ComputedRow {
     surveySource: "none",
     surveyAccepted: false,
     isProjection: false,
+    projectionAdvanceMdM: null,
+    projectionMethodId: null,
+    projectionConfidenceClass: null,
+    projectionConfidenceScore: null,
+    projectionSelectionReason: null,
+    derivedRigState: null,
+    derivedAdvanceMdM: null,
     sidetrackId: 0,
     tieOnRowIdx: null,
     parentSidetrackId: null,

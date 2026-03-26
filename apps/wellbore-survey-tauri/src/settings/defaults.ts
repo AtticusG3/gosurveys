@@ -1,4 +1,29 @@
-import type { AppSettings } from "../data/types";
+import type { AppSettings, ProjectionPolicySettings } from "../data/types";
+
+export const defaultDerivationPolicy = {
+  minStableSlideSamples: 4,
+  minStableSlideDurationMs: 30_000,
+  minStableSlideAdvanceM: 0.3,
+  tfStabilityToleranceDeg: 25,
+  maxAllowedSampleGapMs: 120_000,
+  slideDeltaStartTrimSamples: 1,
+  slideDeltaEndTrimSamples: 1,
+  compensationMode: "TF_BEND_HEURISTIC" as const
+};
+
+export const defaultProjectionPolicy: ProjectionPolicySettings = {
+  maxAdvanceM: 200,
+  staleSignalThresholdMs: 300_000,
+  maxRealtimeWindowRows: 400,
+  trendMinRecentSurveys: 3,
+  trendMaxAziSpanDeg: 45,
+  inc2dBlendWeight: 0.65,
+  slideMaxRpmForSlide: 20,
+  slideMinRpmForRotate: 45,
+  minRopMPerHrForDrilling: 0.25,
+  incNearBitCompKb: 1,
+  derivation: { ...defaultDerivationPolicy }
+};
 
 const defaultBhaId = "bha-default-1";
 
@@ -46,12 +71,14 @@ export const defaultSettings: AppSettings = {
     bySign: 1,
     bzSign: 1
   },
+  projection: { ...defaultProjectionPolicy },
   bhaConfigs: [
     {
       id: defaultBhaId,
       name: "BHA 1",
       bitLeadM: 0,
       gammaLeadM: 0,
+      motorBendDeg: null,
       toolMode: "flow-on",
       sensorOrientation: {
         gxSign: -1,

@@ -96,6 +96,7 @@ export function parseCsvToRows(csvText: string, mapping: ColumnMapping, sentinel
       incDeg: parseNumber(getCell(cols, mapping.inclinationDeg), sentinels),
       aziDeg: parseNumber(getCell(cols, mapping.azimuthDeg), sentinels),
       toolfaceDeg: parseNumber(getCell(cols, mapping.toolfaceDeg), sentinels),
+      nearBitIncDeg: parseNumber(getCell(cols, mapping.nearBitIncDeg), sentinels),
       source: "csv"
     });
   }

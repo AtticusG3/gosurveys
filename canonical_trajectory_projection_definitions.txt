@@ -1939,4 +1939,62 @@ Stable slide interval detection must use explicit gates for:
 
 Projection methods must consume typed derived signals, not raw telemetry, unless explicitly designed otherwise.
 
+====================================================================
+7. Repository Field and Module Mapping (This Codebase)
+====================================================================
+
+This section ties canonical names to concrete symbols used in this
+repository so implementations stay searchable and consistent.
+
+7.1 TypeScript UI and pipeline (apps/wellbore-survey-tauri)
+-----------------------------------------------------------
+
+Survey-derived authoritative geometry (accepted chain solve):
+  IncSurvey     -> last accepted station incComputedDeg (degrees)
+  AziSurvey     -> last accepted station aziComputedDeg (degrees)
+  PosSurvey     -> { northM: ns, eastM: ew, tvdM: tvd } on ComputedRow
+  MeasuredDepth -> md (resolved survey / bit MD after bit lead)
+
+Raw real-time (CSV / WITS row before interpretation):
+  DepthBit      -> bitDepthM (minus bit lead becomes md in pipeline)
+  DepthHole     -> holeDepthM
+  IncNearBitRaw -> nearBitIncDeg when mapped from CSV/WITS
+  ToolfaceRaw   -> toolfaceDeg
+
+Derived / projection outputs on ComputedRow (bit projection rows):
+  AdvanceMD              -> projectionAdvanceMdM (nullable)
+  IncProj                -> projectionIncProjDeg (nullable)
+  AziProj                -> projectionAziProjDeg (nullable)
+  ProjectionMethodId     -> projectionMethodId (string)
+  ProjectionConfidence   -> projectionConfidenceClass
+  Primary selection note -> projectionSelectionReason (short text)
+
+RPC / Go survey package (survey/*.go, rpcsrv):
+  Near-bit dead reckoning time steps use DeadReckonInput.NearBitIncRad
+  as a legacy alias for continuous near-bit inclination (treat as
+  IncNearBitRaw-class input to that path only; canonical naming applies
+  to new ProjectionContext-based APIs).
+
+Pure frame math (survey/projection_frame.go):
+  High-side / cross-side / toolface direction helpers for 3D slide
+  dead reckoning and orthogonality checks (risk-controls spec).
+
+deriveRealtimeSignals implementation (apps/wellbore-survey-tauri):
+  apps/wellbore-survey-tauri/src/compute/deriveRealtimeSignals.ts
+  Builds DerivedRealtimeSignals from a time-ordered RealtimeWindow
+  (recent ComputedRow slice per sidetrack), including slide interval
+  detection, AdvanceMD, RigState, and IncNearBitComp per DerivationPolicy.
+
+7.2 Conventions locked to minimum-curvature package
+-----------------------------------------------------
+
+Unit tangent in North-East-Down (TVD positive downward) matches
+survey.MinimumCurvature and survey/accuracy_test.go:
+
+  T_north = sin(I) * cos(A)
+  T_east  = sin(I) * sin(A)
+  T_down  = cos(I)
+
+with I = inclination (rad), A = azimuth clockwise from North (rad).
+
 End of canonical definitions file.

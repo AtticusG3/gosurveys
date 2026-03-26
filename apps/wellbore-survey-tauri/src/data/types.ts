@@ -78,6 +78,8 @@ export interface BHAConfig {
   name: string;
   bitLeadM: number;
   gammaLeadM: number;
+  /** Motor bend angle (deg) for IncNearBitComp TF-bend heuristic; omit if unknown. */
+  motorBendDeg?: number | null;
   toolMode: ToolMode;
   sensorOrientation: SensorOrientation;
   startMode: BHAStartMode;
@@ -85,6 +87,34 @@ export interface BHAConfig {
   startDateTime?: string;
   /** Sidetrack id (0 = main bore) when startMode is sidetrack */
   startSidetrackNumber?: number;
+}
+
+/** deriveRealtimeSignals / slide interval gates (canonical DerivationPolicy subset). */
+export interface DerivationPolicySettings {
+  minStableSlideSamples: number;
+  minStableSlideDurationMs: number;
+  minStableSlideAdvanceM: number;
+  tfStabilityToleranceDeg: number;
+  maxAllowedSampleGapMs: number;
+  slideDeltaStartTrimSamples: number;
+  slideDeltaEndTrimSamples: number;
+  compensationMode: "NONE" | "PASS_THROUGH_FLAGGED" | "TF_BEND_HEURISTIC" | "EMPIRICAL_RESPONSE_MODEL";
+}
+
+/** Runtime policy for bit projection engine (canonical ProjectionPolicy subset). */
+export interface ProjectionPolicySettings {
+  maxAdvanceM: number;
+  staleSignalThresholdMs: number;
+  maxRealtimeWindowRows: number;
+  trendMinRecentSurveys: number;
+  trendMaxAziSpanDeg: number;
+  inc2dBlendWeight: number;
+  slideMaxRpmForSlide: number;
+  slideMinRpmForRotate: number;
+  minRopMPerHrForDrilling: number;
+  /** k_b in IncNearBitComp = IncNearBitRaw - k_b * Bend * cos(TF) */
+  incNearBitCompKb: number;
+  derivation: DerivationPolicySettings;
 }
 
 /** Global options for flow-off lookback and pump-derived flow detection (hysteresis). */
@@ -148,6 +178,7 @@ export interface AppSettings {
   sensorOrientation: SensorOrientation;
   /** At least one BHA; intervals are [start, next start). */
   bhaConfigs: BHAConfig[];
+  projection: ProjectionPolicySettings;
   surveyDepth: SurveyDepthSettings;
   qc: QcSettings;
   csvMapping: ColumnMapping;
@@ -179,6 +210,8 @@ export interface RawRow {
   incDeg: number | null;
   aziDeg: number | null;
   toolfaceDeg: number | null;
+  /** Near-bit inclination from telemetry (IncNearBitRaw), degrees. */
+  nearBitIncDeg: number | null;
   source: "csv" | "wits";
 }
 
@@ -218,6 +251,16 @@ export interface ComputedRow extends RawRow {
   surveySource: "raw_mwd" | "fallback_inc_azi" | "none";
   surveyAccepted: boolean;
   isProjection: boolean;
+  /** IncNearBitComp-style blend uses nearBitIncDeg when present (see projection engine). */
+  projectionAdvanceMdM: number | null;
+  projectionMethodId: string | null;
+  projectionConfidenceClass: string | null;
+  projectionConfidenceScore: number | null;
+  projectionSelectionReason: string | null;
+  /** Derived rig state from deriveRealtimeSignals (canonical layer). */
+  derivedRigState: string | null;
+  /** AdvanceMD from deriveRealtimeSignals when valid. */
+  derivedAdvanceMdM: number | null;
   sidetrackId: number;
   /** Parent survey row index used as the sidetrack chain anchor. */
   tieOnRowIdx: number | null;
