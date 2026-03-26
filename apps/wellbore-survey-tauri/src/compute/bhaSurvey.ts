@@ -10,6 +10,7 @@ export function legacyBhaConfigsFromSettings(settings: AppSettings): BHAConfig[]
       name: "BHA 1",
       bitLeadM: settings.bitLeadM,
       gammaLeadM: 0,
+      motorBendDeg: null,
       toolMode: "flow-on",
       sensorOrientation: { ...settings.sensorOrientation },
       startMode: "datetime",

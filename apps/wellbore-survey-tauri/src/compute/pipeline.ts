@@ -4,11 +4,16 @@ import {
   buildPumpFlowDerivedStates,
   gammaMdFromSurveyMd,
   legacyBhaConfigsFromSettings,
+  parseRowTimeMs,
   resolveSurveyDepthM,
   sortBHAsByStartRow,
   type BHAWithStartRow
 } from "./bhaSurvey";
 import { computeMwdBatch, recalcChainFromAnchor } from "./bridgeClient";
+import { deriveRealtimeSignals } from "./deriveRealtimeSignals";
+import { defaultProjectionPolicy } from "../settings/defaults";
+import { runProjectionEngine, type ProjectionPolicyRuntime } from "./projectionEngine";
+import { vsecIncrementM } from "./projectionMath";
 import { degToRad, radToDeg, NANOTESLA_PER_GAUSS } from "./units";
 
 export interface ProcessResult {
@@ -185,26 +190,20 @@ function toGauss(value: number, unit: AppSettings["qc"]["magInputUnit"]): number
   return value;
 }
 
-function projectFromSurvey(base: SolvedSurvey, md: number, vsaDeg: number): Pick<ComputedRow, "tvd" | "ns" | "ew" | "vsec"> {
-  const deltaMd = md - base.md;
-  if (deltaMd <= 0) {
-    return { tvd: base.tvd, ns: base.ns, ew: base.ew, vsec: base.vsec };
-  }
-
-  const inc = degToRad(base.incDeg);
-  const azi = degToRad(base.aziDeg);
-  const vsa = degToRad(vsaDeg);
-
-  const dTvd = deltaMd * Math.cos(inc);
-  const dNs = deltaMd * Math.sin(inc) * Math.cos(azi);
-  const dEw = deltaMd * Math.sin(inc) * Math.sin(azi);
-  const dVsec = dNs * Math.cos(vsa) + dEw * Math.sin(vsa);
-
+function projectionPolicyRuntime(settings: AppSettings, motorBendDeg: number | null): ProjectionPolicyRuntime {
+  const p = { ...defaultProjectionPolicy, ...(settings.projection ?? {}) };
+  const der = { ...defaultProjectionPolicy.derivation, ...(p.derivation ?? {}) };
   return {
-    tvd: base.tvd + dTvd,
-    ns: base.ns + dNs,
-    ew: base.ew + dEw,
-    vsec: base.vsec + dVsec
+    maxProjectionAdvanceM: p.maxAdvanceM,
+    maxAllowedSampleGapMs: der.maxAllowedSampleGapMs,
+    trendMinRecentSurveys: p.trendMinRecentSurveys,
+    trendMaxAziSpanDeg: p.trendMaxAziSpanDeg,
+    inc2dBlendWeight: p.inc2dBlendWeight,
+    slideMinRpmForRotate: p.slideMinRpmForRotate,
+    slideMaxRpmForSlide: p.slideMaxRpmForSlide,
+    minRopMPerHrForDrilling: p.minRopMPerHrForDrilling,
+    motorBendDeg,
+    incNearBitCompKb: p.incNearBitCompKb
   };
 }
 
@@ -323,7 +322,8 @@ async function computeSurveysFromPreparedRows(
   settings: AppSettings,
   out: ComputedRow[],
   errors: string[],
-  sensorOrientationForRow: (rowIdx: number) => SensorOrientation = () => settings.sensorOrientation
+  sensorOrientationForRow: (rowIdx: number) => SensorOrientation = () => settings.sensorOrientation,
+  motorBendDegForRow: (rowIdx: number) => number | null = () => settings.bhaConfigs[0]?.motorBendDeg ?? null
 ): Promise<void> {
   const expectedGravMg = settings.qc.expectedGravMg;
   /** Same unit as SUCOP limits: nanotesla. Mag Input Unit applies only to raw Bx,By,Bz columns. */
@@ -796,8 +796,10 @@ async function computeSurveysFromPreparedRows(
     }
   }
 
-  // Fill coordinates: accepted surveys use solved coordinates; non-survey rows are projections from last accepted survey in same sidetrack.
+  // Fill coordinates: accepted surveys use solved coordinates; non-survey rows use projection engine from last accepted survey.
   const lastSolvedBySidetrack = new Map<number, SolvedSurvey>();
+  const recentAcceptedBySidetrack = new Map<number, Array<{ md: number; incDeg: number; aziDeg: number }>>();
+  const recentRowsBySidetrack = new Map<number, ComputedRow[]>();
   const lastMdBySidetrack = new Map<number, number>();
   lastMdBySidetrack.set(0, settings.anchor.md);
   for (const [sidetrackId, meta] of sidetrackMeta.entries()) {
@@ -820,23 +822,108 @@ async function computeSurveysFromPreparedRows(
       out[i].cl = prevMd !== undefined && solved.md >= prevMd ? solved.md - prevMd : null;
       lastMdBySidetrack.set(out[i].sidetrackId, solved.md);
       lastSolvedBySidetrack.set(out[i].sidetrackId, solved);
+      const st = out[i].sidetrackId;
+      const list = recentAcceptedBySidetrack.get(st) ?? [];
+      list.push({ md: solved.md, incDeg: solved.incDeg, aziDeg: solved.aziDeg });
+      if (list.length > 12) list.splice(0, list.length - 12);
+      recentAcceptedBySidetrack.set(st, list);
+      const rlist = recentRowsBySidetrack.get(st) ?? [];
+      rlist.push(out[i]);
+      if (rlist.length > 800) rlist.splice(0, rlist.length - 800);
+      recentRowsBySidetrack.set(st, rlist);
       continue;
     }
 
     const md = out[i].md;
     const base = lastSolvedBySidetrack.get(out[i].sidetrackId);
     if (md !== null && base && md >= base.md && out[i].rigState === "DRILLING") {
-      const p = projectFromSurvey(base, md, settings.vsaDeg);
-      out[i].tvd = p.tvd;
-      out[i].ns = p.ns;
-      out[i].ew = p.ew;
-      out[i].vsec = p.vsec;
-      out[i].incComputedDeg = base.incDeg;
-      out[i].aziComputedDeg = base.aziDeg;
+      const advanceGeomM = md - base.md;
+      const projFull = { ...defaultProjectionPolicy, ...(settings.projection ?? {}) };
+      const derPol = { ...defaultProjectionPolicy.derivation, ...(projFull.derivation ?? {}) };
+      const policyRt = projectionPolicyRuntime(settings, motorBendDegForRow(i));
+      const recentFull = recentAcceptedBySidetrack.get(out[i].sidetrackId) ?? [];
+      const recentForTrend = recentFull.filter((s) => s.md < base.md).slice(-12);
+      const pool = recentRowsBySidetrack.get(out[i].sidetrackId) ?? [];
+      const maxWin = Math.max(1, Math.floor(projFull.maxRealtimeWindowRows ?? 400));
+      const windowRows = [...pool, ...out.slice(Math.max(0, i - maxWin), i + 1)];
+      const windowSorted = [...windowRows].sort(
+        (a, b) => parseRowTimeMs(a.timestamp, a.rowIndex) - parseRowTimeMs(b.timestamp, b.rowIndex)
+      );
+      const windowTrim =
+        windowSorted.length > maxWin ? windowSorted.slice(windowSorted.length - maxWin) : windowSorted;
+      const evalMs = parseRowTimeMs(out[i].timestamp, out[i].rowIndex);
+      const derived = deriveRealtimeSignals({
+        surveyAnchor: { mdM: base.md },
+        latestRow: out[i],
+        windowRows: windowTrim,
+        evaluationTimeMs: evalMs,
+        staleSignalThresholdMs: projFull.staleSignalThresholdMs ?? defaultProjectionPolicy.staleSignalThresholdMs,
+        motorBendDeg: motorBendDegForRow(i),
+        incNearBitCompKb: projFull.incNearBitCompKb,
+        derivationPolicy: {
+          rpmSlideMax: projFull.slideMaxRpmForSlide,
+          rpmRotateMin: projFull.slideMinRpmForRotate,
+          minRopForDrilling: projFull.minRopMPerHrForDrilling,
+          minStableSlideSamples: derPol.minStableSlideSamples,
+          minStableSlideDurationMs: derPol.minStableSlideDurationMs,
+          minStableSlideAdvanceM: derPol.minStableSlideAdvanceM,
+          tfStabilityToleranceDeg: derPol.tfStabilityToleranceDeg,
+          maxAllowedSampleGapMs: derPol.maxAllowedSampleGapMs,
+          compensationMode: derPol.compensationMode,
+          slideDeltaStartTrimSamples: derPol.slideDeltaStartTrimSamples,
+          slideDeltaEndTrimSamples: derPol.slideDeltaEndTrimSamples,
+          pumpOnLpm: settings.surveyDepth.pumpOnLpm
+        },
+        maxProjectionAdvanceM: projFull.maxAdvanceM
+      });
+      const advanceM =
+        derived.advanceMd.value !== null && Number.isFinite(derived.advanceMd.value)
+          ? derived.advanceMd.value
+          : advanceGeomM;
+      const engineOut = runProjectionEngine({
+        base: {
+          md: base.md,
+          incDeg: base.incDeg,
+          aziDeg: base.aziDeg,
+          northM: base.ns,
+          eastM: base.ew,
+          tvdM: base.tvd,
+          vsecM: base.vsec
+        },
+        advanceM,
+        derived,
+        evaluationTimeMs: evalMs,
+        recentAccepted: recentForTrend,
+        policy: policyRt,
+        vsaDeg: settings.vsaDeg
+      });
+      const pr = engineOut.primary;
+      const st = pr.state;
+      if (st) {
+        out[i].tvd = st.tvdProjM;
+        out[i].ns = st.northProjM;
+        out[i].ew = st.eastProjM;
+        out[i].incComputedDeg = st.incProjDeg;
+        out[i].aziComputedDeg = st.aziProjDeg;
+        out[i].vsec =
+          base.vsec +
+          vsecIncrementM(st.northProjM - base.ns, st.eastProjM - base.ew, settings.vsaDeg);
+      }
       out[i].isProjection = true;
+      out[i].projectionAdvanceMdM = advanceM;
+      out[i].projectionMethodId = pr.methodId;
+      out[i].projectionConfidenceClass = pr.confidence.confidenceClass;
+      out[i].projectionConfidenceScore = pr.confidence.totalScore;
+      out[i].projectionSelectionReason = engineOut.selectionReason;
+      out[i].derivedRigState = derived.rigState.value;
+      out[i].derivedAdvanceMdM = derived.advanceMd.value;
       const prevMd = lastMdBySidetrack.get(out[i].sidetrackId);
       out[i].cl = prevMd !== undefined ? md - prevMd : null;
       lastMdBySidetrack.set(out[i].sidetrackId, md);
+      const rlist = recentRowsBySidetrack.get(out[i].sidetrackId) ?? [];
+      rlist.push(out[i]);
+      if (rlist.length > 800) rlist.splice(0, rlist.length - 800);
+      recentRowsBySidetrack.set(out[i].sidetrackId, rlist);
     }
   }
 }
@@ -844,6 +931,7 @@ async function computeSurveysFromPreparedRows(
 function buildPreparedRows(settings: AppSettings, rows: RawRow[], bitLeadM: number): ComputedRow[] {
   return rows.map((row) => ({
     ...row,
+    nearBitIncDeg: row.nearBitIncDeg ?? null,
     md: row.bitDepthM === null ? null : row.bitDepthM - bitLeadM,
     gammaMd: null,
     bhaId: null,
@@ -853,6 +941,13 @@ function buildPreparedRows(settings: AppSettings, rows: RawRow[], bitLeadM: numb
     surveySource: "none",
     surveyAccepted: false,
     isProjection: false,
+    projectionAdvanceMdM: null,
+    projectionMethodId: null,
+    projectionConfidenceClass: null,
+    projectionConfidenceScore: null,
+    projectionSelectionReason: null,
+    derivedRigState: null,
+    derivedAdvanceMdM: null,
     sidetrackId: 0,
     tieOnRowIdx: null,
     parentSidetrackId: null,
@@ -905,7 +1000,13 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
   const pass1 = buildPreparedRows(settings, rows, bitLeadBootstrap);
   classifyRigStates(pass1);
   const pass1Errors: string[] = [];
-  await computeSurveysFromPreparedRows(settings, pass1, pass1Errors);
+  await computeSurveysFromPreparedRows(
+    settings,
+    pass1,
+    pass1Errors,
+    () => settings.sensorOrientation,
+    () => settings.bhaConfigs[0]?.motorBendDeg ?? null
+  );
 
   const bhaList = settings.bhaConfigs.length > 0 ? settings.bhaConfigs : legacyBhaConfigsFromSettings(settings);
   const sortedBhas = sortBHAsByStartRow(bhaList, pass1);
@@ -932,6 +1033,11 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
     return b?.sensorOrientation ?? settings.sensorOrientation;
   };
 
-  await computeSurveysFromPreparedRows(settings, pass2, errors, soForRow);
+  const motorBendForRow = (rowIdx: number): number | null => {
+    const b = bhaByRowIdx[rowIdx];
+    return b?.motorBendDeg ?? settings.bhaConfigs[0]?.motorBendDeg ?? null;
+  };
+
+  await computeSurveysFromPreparedRows(settings, pass2, errors, soForRow, motorBendForRow);
   return { rows: pass2, errors };
 }
