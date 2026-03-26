@@ -438,24 +438,6 @@ export default function App(): JSX.Element {
     setLatestSessionId(null);
   };
 
-  const handleDumpData = (): void => {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      latestSessionId,
-      rowCount: rows.length,
-      errorCount: errors.length,
-      rows,
-      errors
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `gosurveys-dump-${Date.now()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
   const handleLoadCsv = async (): Promise<void> => {
     try {
       if (isNativeTauri) {
@@ -532,9 +514,6 @@ export default function App(): JSX.Element {
           <button onClick={() => void handleLoadCsv()}>Load CSV</button>
           <button onClick={() => void handleRecalc()} disabled={!latestSessionId}>
             Recalc
-          </button>
-          <button onClick={() => void handleDumpData()} disabled={rows.length === 0}>
-            Dump data
           </button>
           <button onClick={() => void handleFlushData()}>Flush data</button>
           <button onClick={() => void handleStartWits()}>Start WITS</button>
