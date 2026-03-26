@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   CategoryScale,
   Chart as ChartJS,
@@ -29,8 +29,13 @@ type DatasetDef = {
   borderColor: string;
   backgroundColor: string;
   pointRadius: number;
+  pointHoverRadius?: number;
+  pointHitRadius?: number;
   borderWidth: number;
   showLine: boolean;
+  /** 0 = straight segments; >0 = smooth spline (Chart.js weighted cubic). */
+  tension?: number;
+  cubicInterpolationMode?: "default" | "monotone";
   borderDash?: number[];
   order: number;
 };
@@ -80,6 +85,7 @@ interface Props {
 export function PlotPanels({ rows }: Props): JSX.Element {
   const verticalChartRef = useRef<ChartJS<"line"> | null>(null);
   const horizontalChartRef = useRef<ChartJS<"line"> | null>(null);
+  const [verticalScaleMode, setVerticalScaleMode] = useState<"fixed" | "free">("free");
 
   const resetVerticalZoom = (): void => {
     verticalChartRef.current?.resetZoom();
@@ -111,9 +117,51 @@ export function PlotPanels({ rows }: Props): JSX.Element {
       const { survey: surveyColor, projection: projColor } = getSidetrackColorSet(si);
 
       const survV: XY[] = [];
-      const projV: XY[] = [];
       const survH: XY[] = [];
-      const projH: XY[] = [];
+      let projSegmentV: XY[] = [];
+      let projSegmentH: XY[] = [];
+      let projSegmentCount = 0;
+      const flushProjectionSegment = (): void => {
+        if (projSegmentV.length < 2 || projSegmentH.length < 2) {
+          projSegmentV = [];
+          projSegmentH = [];
+          return;
+        }
+        projSegmentCount += 1;
+        const segLabel = `${stName} proj ${projSegmentCount}`;
+        vds.push({
+          label: segLabel,
+          data: projSegmentV,
+          borderColor: projColor,
+          backgroundColor: projColor,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          pointHitRadius: 6,
+          borderWidth: 2,
+          showLine: true,
+          tension: 0.35,
+          cubicInterpolationMode: "monotone",
+          borderDash: [5, 3],
+          order: 2
+        });
+        hds.push({
+          label: segLabel,
+          data: projSegmentH,
+          borderColor: projColor,
+          backgroundColor: projColor,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          pointHitRadius: 6,
+          borderWidth: 2,
+          showLine: true,
+          tension: 0.35,
+          cubicInterpolationMode: "monotone",
+          borderDash: [5, 3],
+          order: 2
+        });
+        projSegmentV = [];
+        projSegmentH = [];
+      };
 
       for (const r of stRows) {
         if (r.tvd === null || r.vsec === null || r.ns === null || r.ew === null) continue;
@@ -124,13 +172,17 @@ export function PlotPanels({ rows }: Props): JSX.Element {
         if (r.surveyAccepted) {
           survV.push(vPt);
           survH.push(hPt);
+          flushProjectionSegment();
         } else if (r.isProjection) {
-          projV.push(vPt);
-          projH.push(hPt);
+          projSegmentV.push(vPt);
+          projSegmentH.push(hPt);
+        } else {
+          flushProjectionSegment();
         }
         allV.push(vPt);
         allH.push(hPt);
       }
+      flushProjectionSegment();
 
       if (survV.length > 0) {
         vds.push({
@@ -138,9 +190,12 @@ export function PlotPanels({ rows }: Props): JSX.Element {
           data: survV,
           borderColor: surveyColor,
           backgroundColor: surveyColor,
-          pointRadius: 2.25,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          pointHitRadius: 8,
           borderWidth: 2,
           showLine: true,
+          tension: 0.4,
           order: 1
         });
         hds.push({
@@ -148,32 +203,13 @@ export function PlotPanels({ rows }: Props): JSX.Element {
           data: survH,
           borderColor: surveyColor,
           backgroundColor: surveyColor,
-          pointRadius: 2.25,
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          pointHitRadius: 8,
           borderWidth: 2,
           showLine: true,
+          tension: 0.4,
           order: 1
-        });
-      }
-      if (projV.length > 0) {
-        vds.push({
-          label: `${stName} proj`,
-          data: projV,
-          borderColor: projColor,
-          backgroundColor: projColor,
-          pointRadius: 1,
-          borderWidth: 0,
-          showLine: false,
-          order: 2
-        });
-        hds.push({
-          label: `${stName} proj`,
-          data: projH,
-          borderColor: projColor,
-          backgroundColor: projColor,
-          pointRadius: 1,
-          borderWidth: 0,
-          showLine: false,
-          order: 2
         });
       }
 
@@ -235,6 +271,15 @@ export function PlotPanels({ rows }: Props): JSX.Element {
   const vb = bounds(allVertPts);
   const hb = squareBounds(allHorzPts);
   const depthPad = Math.max(1, maxTvd) * 0.05;
+  const verticalFixedBounds = squareBounds([
+    ...allVertPts,
+    { x: 0, y: depthPad },
+    { x: 0, y: -(maxTvd + depthPad) }
+  ]);
+  const verticalXMin = verticalScaleMode === "fixed" ? verticalFixedBounds.xMin : vb.xMin;
+  const verticalXMax = verticalScaleMode === "fixed" ? verticalFixedBounds.xMax : vb.xMax;
+  const verticalYMin = verticalScaleMode === "fixed" ? verticalFixedBounds.yMin : -(maxTvd + depthPad);
+  const verticalYMax = verticalScaleMode === "fixed" ? verticalFixedBounds.yMax : depthPad;
 
   return (
     <section className="panel">
@@ -249,6 +294,23 @@ export function PlotPanels({ rows }: Props): JSX.Element {
         <button type="button" onClick={resetAllZoom}>
           Reset All
         </button>
+        <div className="scale-mode-group" role="group" aria-label="Vertical plan scale mode">
+          <span className="scale-mode-label">Vertical Scale</span>
+          <button
+            type="button"
+            className={verticalScaleMode === "fixed" ? "tab active" : "tab"}
+            onClick={() => setVerticalScaleMode("fixed")}
+          >
+            1:1
+          </button>
+          <button
+            type="button"
+            className={verticalScaleMode === "free" ? "tab active" : "tab"}
+            onClick={() => setVerticalScaleMode("free")}
+          >
+            Free
+          </button>
+        </div>
       </div>
       <div className="primary-plots-grid">
         <div className="plot-card">
@@ -273,11 +335,11 @@ export function PlotPanels({ rows }: Props): JSX.Element {
                   }
                 },
                 scales: {
-                  x: { type: "linear", min: vb.xMin, max: vb.xMax, title: { display: true, text: "VSEC (m)" } },
+                  x: { type: "linear", min: verticalXMin, max: verticalXMax, title: { display: true, text: "VSEC (m)" } },
                   y: {
                     type: "linear",
-                    min: -(maxTvd + depthPad),
-                    max: depthPad,
+                    min: verticalYMin,
+                    max: verticalYMax,
                     ticks: { callback: (value) => Math.abs(Number(value)).toFixed(0) },
                     title: { display: true, text: "TVD (m)" }
                   }

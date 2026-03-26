@@ -11,8 +11,9 @@ import { PlotPanels } from "./components/PlotPanels";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { StatusPanel } from "./components/StatusPanel";
 import { SidetrackLineageDiagram } from "./components/SidetrackLineageDiagram";
+import { BlockingOverlay, HeaderWorkBadge } from "./components/WorkIndicator";
 import { loadSettings, saveSettings } from "./settings/store";
-import type { ComputedRow, WitsRecord } from "./data/types";
+import type { AppSettings, ComputedRow, WitsRecord } from "./data/types";
 import { buildWitsMergePolicy, WitsFrameMergeCache } from "./data/witsMerge";
 
 type TabId = "main" | "projections" | "settings" | "help";
@@ -81,12 +82,20 @@ const PROJECTION_COLUMNS: GridColumn[] = [
   { key: "projectionConfidenceClass", label: "Conf class" },
   { key: "projectionConfidenceScore", label: "Conf score" },
   { key: "projectionSelectionReason", label: "Selection" },
+  { key: "projFrameUsed", label: "Frame Used" },
+  { key: "projToolfaceUsedDeg", label: "TF Used (deg)" },
+  { key: "projDlsDegPer30m", label: "Proj DLS (deg/30m)" },
+  { key: "projIncOffsetDeg", label: "Inc Offset (deg)" },
   { key: "incComputedDeg", label: "Inc (deg)" },
   { key: "aziComputedDeg", label: "Azi (deg)" },
   { key: "tvd", label: "TVD (m)" },
   { key: "ns", label: "NS (m)" },
   { key: "ew", label: "EW (m)" },
   { key: "vsec", label: "VSEC (m)" },
+  { key: "deltaTvdWellboreM", label: "dTVD vs WB (m)" },
+  { key: "deltaNsWellboreM", label: "dNS vs WB (m)" },
+  { key: "deltaEwWellboreM", label: "dEW vs WB (m)" },
+  { key: "deltaVsecWellboreM", label: "dVSEC vs WB (m)" },
   { key: "ropMPerHr", label: "ROP (m/hr)" },
   { key: "rpm", label: "RPM" },
   { key: "rigState", label: "Rig State" },
@@ -97,6 +106,8 @@ const PROJECTION_COLUMNS: GridColumn[] = [
 interface SidetrackSummaryRow {
   sidetrackId: number;
   parentSidetrackId: number | null;
+  bhaName: string;
+  bitLeadM: number | null;
   startDate: string;
   endDate: string;
   startHdM: number | null;
@@ -118,6 +129,14 @@ function sidetrackName(sidetrackId: number): string {
   return `ST${sidetrackId + 1}`;
 }
 
+function bhaNameAndBitLead(settings: AppSettings, bhaId: string | null): { name: string; bitLeadM: number | null } {
+  if (bhaId === null) {
+    return { name: "-", bitLeadM: null };
+  }
+  const bha = settings.bhaConfigs.find((b) => b.id === bhaId);
+  return { name: bha?.name ?? bhaId, bitLeadM: bha?.bitLeadM ?? null };
+}
+
 export default function App(): JSX.Element {
   const isNativeTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
   const [settings, setSettings] = useState(loadSettings());
@@ -129,6 +148,9 @@ export default function App(): JSX.Element {
   const [witsConnected, setWitsConnected] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("main");
   const [activeSurveySidetrackId, setActiveSurveySidetrackId] = useState<number | null>(null);
+  const [latestSessionId, setLatestSessionId] = useState<string | null>(null);
+  const [blockingMessage, setBlockingMessage] = useState<string | null>(null);
+  const [surveyCalcDepth, setSurveyCalcDepth] = useState(0);
   const timer = useRef<number | null>(null);
   const witsFlushTimer = useRef<number | null>(null);
   const witsMergeCacheRef = useRef(new WitsFrameMergeCache(buildWitsMergePolicy(settings)));
@@ -163,6 +185,36 @@ export default function App(): JSX.Element {
 
   useEffect(() => {
     const setup = async () => {
+      let downstreamInFlight = false;
+      let pendingSessionId: string | null = null;
+
+      const runDownstreamCoalesced = (sessionId: string, activeSettings: AppSettings): void => {
+        if (downstreamInFlight) {
+          // Coalesce bursts of updates while a recompute is already running.
+          pendingSessionId = sessionId;
+          return;
+        }
+        downstreamInFlight = true;
+        setSurveyCalcDepth((n) => n + 1);
+        void runDownstreamFromStore(activeSettings, sessionId)
+          .then((result) => {
+            setRows(result.rows);
+            setErrors((old) => [...old, ...result.errors].slice(-100));
+          })
+          .catch((err) => {
+            setErrors((old) => [...old, `downstream_recompute_failed ${String(err)}`].slice(-100));
+          })
+          .finally(() => {
+            downstreamInFlight = false;
+            setSurveyCalcDepth((n) => Math.max(0, n - 1));
+            if (pendingSessionId) {
+              const nextSessionId = pendingSessionId;
+              pendingSessionId = null;
+              runDownstreamCoalesced(nextSessionId, settingsRef.current);
+            }
+          });
+      };
+
       const clearWitsFlushTimer = (): void => {
         if (witsFlushTimer.current !== null) {
           window.clearTimeout(witsFlushTimer.current);
@@ -173,15 +225,18 @@ export default function App(): JSX.Element {
       const appendMergedFrames = (mergedFrames: WitsRecord[][], activeSettings = settingsRef.current): void => {
         if (mergedFrames.length === 0) return;
         const label = `${activeSettings.witsHost}:${activeSettings.witsPort}`;
-        void ingestWitsMergedFrames(activeSettings, mergedFrames, Date.now(), label).then((ingest) => {
-          void runDownstreamFromStore(activeSettings, ingest.sessionId).then((result) => {
-            setRows(result.rows);
-            setErrors((old) => [...old, ...result.errors].slice(-100));
+        void ingestWitsMergedFrames(activeSettings, mergedFrames, Date.now(), label)
+          .then((ingest) => {
+            if (!ingest.sessionId) return;
+            setLatestSessionId(ingest.sessionId);
             if (ingest.rejected > 0) {
               setErrors((old) => [...old, `ingest_rejected ${ingest.rejected} frame(s)`].slice(-100));
             }
+            runDownstreamCoalesced(ingest.sessionId, activeSettings);
+          })
+          .catch((err) => {
+            setErrors((old) => [...old, `ingest_wits_failed ${String(err)}`].slice(-100));
           });
-        });
       };
 
       const scheduleWitsFlushTimer = (): void => {
@@ -316,6 +371,8 @@ export default function App(): JSX.Element {
       out.push({
         sidetrackId,
         parentSidetrackId: kickoffRow.parentSidetrackId,
+        bhaName: bhaNameAndBitLead(settings, kickoffRow.bhaId ?? null).name,
+        bitLeadM: bhaNameAndBitLead(settings, kickoffRow.bhaId ?? null).bitLeadM,
         startDate: firstRow.timestamp || "-",
         endDate: lastRow.timestamp || "-",
         startHdM,
@@ -328,18 +385,75 @@ export default function App(): JSX.Element {
 
     out.sort((a, b) => a.sidetrackId - b.sidetrackId);
     return out;
-  }, [visibleRows, rows]);
+  }, [visibleRows, rows, settings]);
 
   const processCsvText = async (text: string, sourceLabel: string): Promise<void> => {
-    const ingest = await ingestCsvFile(settings, text, sourceLabel);
-    const result = await runDownstreamFromStore(settings, ingest.sessionId);
-    setRows(result.rows);
-    const nextErrors = [...result.errors];
-    if (ingest.rejected > 0) {
-      nextErrors.push(`ingest_rejected ${ingest.rejected} row(s)`);
+    setSurveyCalcDepth((n) => n + 1);
+    try {
+      const ingest = await ingestCsvFile(settings, text, sourceLabel);
+      setLatestSessionId(ingest.sessionId);
+      const result = await runDownstreamFromStore(settings, ingest.sessionId);
+      setRows(result.rows);
+      const nextErrors = [...result.errors];
+      if (ingest.rejected > 0) {
+        nextErrors.push(`ingest_rejected ${ingest.rejected} row(s)`);
+      }
+      setErrors(nextErrors);
+      setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
+    } finally {
+      setSurveyCalcDepth((n) => Math.max(0, n - 1));
     }
-    setErrors(nextErrors);
-    setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
+  };
+
+  const handleRecalc = async (): Promise<void> => {
+    if (!latestSessionId) {
+      pushError("recalc_failed no_active_session");
+      return;
+    }
+    try {
+      setBlockingMessage("Calculating surveys...");
+      const result = await runDownstreamFromStore(settings, latestSessionId);
+      setRows(result.rows);
+      setErrors(result.errors);
+      setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
+    } catch (err) {
+      pushError(`recalc_failed ${String(err)}`);
+    } finally {
+      setBlockingMessage(null);
+    }
+  };
+
+  const handleFlushData = async (): Promise<void> => {
+    try {
+      await endWitsStreamSession();
+    } catch {
+      // Best-effort cleanup; UI state still clears.
+    }
+    witsMergeCacheRef.current.flushAll();
+    setRows([]);
+    setErrors([]);
+    setCurrent(0);
+    setPlaying(false);
+    setWitsConnected(false);
+    setLatestSessionId(null);
+  };
+
+  const handleDumpData = (): void => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      latestSessionId,
+      rowCount: rows.length,
+      errorCount: errors.length,
+      rows,
+      errors
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `gosurveys-dump-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleLoadCsv = async (): Promise<void> => {
@@ -349,13 +463,16 @@ export default function App(): JSX.Element {
         if (!path || typeof path !== "string") {
           return;
         }
+        setBlockingMessage("Reading file...");
         const text = await invoke<string>("read_text_file", { path });
         await processCsvText(text, path);
+        setBlockingMessage(null);
         return;
       }
       csvFileInputRef.current?.click();
     } catch (err) {
       pushError(`load_csv_failed ${String(err)}`);
+      setBlockingMessage(null);
     }
   };
 
@@ -392,10 +509,13 @@ export default function App(): JSX.Element {
       return;
     }
     try {
+      setBlockingMessage("Reading file...");
       const text = await file.text();
       await processCsvText(text, file.name || "upload.csv");
+      setBlockingMessage(null);
     } catch (err) {
       pushError(`read_csv_file_failed ${String(err)}`);
+      setBlockingMessage(null);
     } finally {
       event.target.value = "";
     }
@@ -404,13 +524,24 @@ export default function App(): JSX.Element {
   return (
     <main>
       <header>
-        <h1>GoSurveys</h1>
+        <div className="header-left">
+          <h1>GoSurveys</h1>
+          <HeaderWorkBadge active={surveyCalcDepth > 0} label="Recalculating surveys..." />
+        </div>
         <div className="actions">
           <button onClick={() => void handleLoadCsv()}>Load CSV</button>
+          <button onClick={() => void handleRecalc()} disabled={!latestSessionId}>
+            Recalc
+          </button>
+          <button onClick={() => void handleDumpData()} disabled={rows.length === 0}>
+            Dump data
+          </button>
+          <button onClick={() => void handleFlushData()}>Flush data</button>
           <button onClick={() => void handleStartWits()}>Start WITS</button>
           <button onClick={() => void handleStopWits()}>Stop WITS</button>
         </div>
       </header>
+      {blockingMessage !== null ? <BlockingOverlay message={blockingMessage} /> : null}
       {!isNativeTauri && (
         <div className="panel">
           Browser mode detected. Run with <code>npm run tauri dev</code> for WITS commands and native dialogs.
@@ -471,6 +602,8 @@ export default function App(): JSX.Element {
                     <tr>
                       <th>ST Name</th>
                       <th>Parent ST</th>
+                      <th>BHA Name</th>
+                      <th>Bit Lead (m)</th>
                       <th>Start Date</th>
                       <th>End Date</th>
                       <th>Start HD (m)</th>
@@ -485,6 +618,8 @@ export default function App(): JSX.Element {
                       <tr key={`sidetrack-summary-${r.sidetrackId}`}>
                         <td>{sidetrackName(r.sidetrackId)}</td>
                         <td>{r.parentSidetrackId === null ? "-" : sidetrackName(r.parentSidetrackId)}</td>
+                        <td>{r.bhaName}</td>
+                        <td>{fmtNum(r.bitLeadM, 2)}</td>
                         <td>{r.startDate}</td>
                         <td>{r.endDate}</td>
                         <td>{fmtNum(r.startHdM, 2)}</td>

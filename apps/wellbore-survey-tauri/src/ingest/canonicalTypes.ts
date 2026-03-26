@@ -186,6 +186,7 @@ export interface PipelineInputRow {
   incDeg: number | null;
   aziDeg: number | null;
   toolfaceDeg: number | null;
+  nearBitIncDeg: number | null;
   source: "csv" | "wits";
 }
 

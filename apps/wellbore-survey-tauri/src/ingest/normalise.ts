@@ -330,6 +330,7 @@ export function canonicalToPipelineInput(row: CanonicalTelemetryRow, rowIndex: n
     incDeg: row.incDeg,
     aziDeg: row.aziDeg,
     toolfaceDeg: row.toolfaceDeg,
+    nearBitIncDeg: row.nearBitIncDeg,
     source: row.sourceType === "csv" ? "csv" : "wits"
   };
 }
@@ -356,6 +357,7 @@ export function pipelineInputToRawRow(p: import("./canonicalTypes").PipelineInpu
     incDeg: p.incDeg,
     aziDeg: p.aziDeg,
     toolfaceDeg: p.toolfaceDeg,
+    nearBitIncDeg: p.nearBitIncDeg,
     source: p.source
   };
 }

@@ -405,6 +405,7 @@ export async function runDownstreamFromStore(settings: AppSettings, sessionId: s
     incDeg: p.incDeg,
     aziDeg: p.aziDeg,
     toolfaceDeg: p.toolfaceDeg,
+    nearBitIncDeg: p.nearBitIncDeg,
     source: p.source
   }));
   return processRows(settings, rawRows);
