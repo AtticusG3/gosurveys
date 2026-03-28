@@ -228,6 +228,9 @@ export default function App(): JSX.Element {
 
   useEffect(() => {
     const setup = async () => {
+      if (!isNativeTauri) {
+        return;
+      }
       let downstreamInFlight = false;
       let pendingSessionId: string | null = null;
 
@@ -330,7 +333,7 @@ export default function App(): JSX.Element {
       };
     };
     void setup();
-  }, []);
+  }, [isNativeTauri]);
 
   useEffect(() => {
     if (!playing || rows.length === 0) {
