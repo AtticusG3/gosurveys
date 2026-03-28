@@ -5,10 +5,16 @@ import { exportDatabase, metaGet, metaSet, migrateIfNeeded, openDatabase } from 
 /** Append target for live WITS (survives until disconnect). */
 const META_WITS_STREAM_SESSION = "wits_stream_session_id";
 const DEBOUNCE_MS = 800;
+const MAX_PERSIST_BYTES = 8 * 1024 * 1024;
 
 let singletonDb: Database | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistPending = false;
+
+function isTauriRuntime(): boolean {
+  if (typeof window === "undefined") return false;
+  return "__TAURI__" in window;
+}
 
 export async function getIngestDb(): Promise<Database> {
   if (singletonDb) {
@@ -49,7 +55,15 @@ export function schedulePersistIngestDb(): void {
 
 export async function flushPersistIngestDb(): Promise<void> {
   if (!singletonDb) return;
+  // In Tauri desktop mode, avoid exporting large in-memory DB snapshots to
+  // localStorage; this creates a second large memory copy and can OOM.
+  if (isTauriRuntime()) {
+    return;
+  }
   const data = exportDatabase(singletonDb);
+  if (data.byteLength > MAX_PERSIST_BYTES) {
+    return;
+  }
   if (typeof localStorage === "undefined") {
     return;
   }

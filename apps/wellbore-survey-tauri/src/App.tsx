@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
 import { Command } from "@tauri-apps/plugin-shell";
 import ReactMarkdown from "react-markdown";
-import { endWitsStreamSession, ingestCsvFile, ingestWitsMergedFrames, persistIngestNow, runDownstreamFromStore } from "./ingest/ingestEngine";
+import {
+  endWitsStreamSession,
+  ingestCsvChunks,
+  ingestCsvFile,
+  type IngestProgress,
+  ingestWitsMergedFrames,
+  persistIngestNow,
+  runDownstreamFromStore
+} from "./ingest/ingestEngine";
 import { DataGrid, type GridColumn } from "./components/DataGrid";
 import { PlaybackControls } from "./components/PlaybackControls";
 import { PlotPanels } from "./components/PlotPanels";
@@ -17,6 +24,21 @@ import type { AppSettings, ComputedRow, WitsRecord } from "./data/types";
 import { buildWitsMergePolicy, WitsFrameMergeCache } from "./data/witsMerge";
 
 type TabId = "main" | "projections" | "settings" | "help";
+
+async function* streamToAsyncTextChunks(stream: ReadableStream<string>): AsyncGenerator<string, void, undefined> {
+  const reader = stream.getReader();
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      if (typeof next.value === "string" && next.value.length > 0) {
+        yield next.value;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 const HELP_DOC_MODULES = import.meta.glob(["../../../docs/user/README.md"], {
   eager: true,
@@ -34,6 +56,8 @@ const HELP_DOCS = Object.entries(HELP_DOC_MODULES)
     };
   })
   .sort((a, b) => a.path.localeCompare(b.path));
+
+const MAX_UI_ROWS = 100000;
 
 const SURVEY_COLUMNS: GridColumn[] = [
   { key: "timestamp", label: "Timestamp" },
@@ -150,6 +174,7 @@ export default function App(): JSX.Element {
   const [activeSurveySidetrackId, setActiveSurveySidetrackId] = useState<number | null>(null);
   const [latestSessionId, setLatestSessionId] = useState<string | null>(null);
   const [blockingMessage, setBlockingMessage] = useState<string | null>(null);
+  const [blockingDetail, setBlockingDetail] = useState<string | null>(null);
   const [surveyCalcDepth, setSurveyCalcDepth] = useState(0);
   const timer = useRef<number | null>(null);
   const witsFlushTimer = useRef<number | null>(null);
@@ -157,9 +182,27 @@ export default function App(): JSX.Element {
   const witsMergePolicyRef = useRef(JSON.stringify(buildWitsMergePolicy(settings)));
   const settingsRef = useRef(settings);
   const csvFileInputRef = useRef<HTMLInputElement | null>(null);
+  const uiRowCapNotifiedRef = useRef(false);
 
   const pushError = (message: string): void => {
     setErrors((prev) => [...prev, message].slice(-100));
+  };
+
+  const applyRowsToUi = (nextRows: ComputedRow[], seekToEnd: boolean): void => {
+    const dropped = Math.max(0, nextRows.length - MAX_UI_ROWS);
+    const cappedRows = dropped > 0 ? nextRows.slice(dropped) : nextRows;
+    setRows(cappedRows);
+    setCurrent((prev) => {
+      if (seekToEnd) {
+        return cappedRows.length > 0 ? cappedRows.length - 1 : 0;
+      }
+      if (cappedRows.length === 0) return 0;
+      return Math.min(prev, cappedRows.length - 1);
+    });
+    if (dropped > 0 && !uiRowCapNotifiedRef.current) {
+      uiRowCapNotifiedRef.current = true;
+      setErrors((old) => [...old, `ui_row_cap_applied kept_last_${MAX_UI_ROWS}_rows dropped_${dropped}`].slice(-100));
+    }
   };
 
   useEffect(() => {
@@ -198,7 +241,7 @@ export default function App(): JSX.Element {
         setSurveyCalcDepth((n) => n + 1);
         void runDownstreamFromStore(activeSettings, sessionId)
           .then((result) => {
-            setRows(result.rows);
+            applyRowsToUi(result.rows, false);
             setErrors((old) => [...old, ...result.errors].slice(-100));
           })
           .catch((err) => {
@@ -313,6 +356,13 @@ export default function App(): JSX.Element {
     const idx = Math.max(0, Math.min(current, rows.length - 1));
     return rows[idx];
   }, [rows, current]);
+  const rowByRowIndex = useMemo(() => {
+    const byIndex = new Map<number, ComputedRow>();
+    for (let i = 0; i < rows.length; i += 1) {
+      byIndex.set(rows[i].rowIndex, rows[i]);
+    }
+    return byIndex;
+  }, [rows]);
   const surveyRows = useMemo(() => visibleRows.filter((r) => r.surveyAccepted), [visibleRows]);
   const surveyRowsBySidetrack = useMemo(() => {
     const grouped = new Map<number, ComputedRow[]>();
@@ -360,7 +410,7 @@ export default function App(): JSX.Element {
       const lastRow = orderedRows[orderedRows.length - 1];
       const kickoffRow = orderedRows.find((r) => r.isSidetrackKickoff) ?? firstRow;
       const tieOnRowIdx = kickoffRow.tieOnRowIdx;
-      const tieOn = tieOnRowIdx !== null && tieOnRowIdx >= 0 && tieOnRowIdx < rows.length ? rows[tieOnRowIdx] : null;
+      const tieOn = tieOnRowIdx !== null ? rowByRowIndex.get(tieOnRowIdx) ?? null : null;
 
       const startHdM = finiteNumber(firstRow.holeDepthM);
       const finishHdM = finiteNumber(lastRow.holeDepthM);
@@ -385,23 +435,72 @@ export default function App(): JSX.Element {
 
     out.sort((a, b) => a.sidetrackId - b.sidetrackId);
     return out;
-  }, [visibleRows, rows, settings]);
+  }, [visibleRows, rowByRowIndex, settings]);
 
   const processCsvText = async (text: string, sourceLabel: string): Promise<void> => {
     setSurveyCalcDepth((n) => n + 1);
+    uiRowCapNotifiedRef.current = false;
     try {
+      setBlockingMessage("Importing CSV...");
+      setBlockingDetail("Parsing rows and writing to local database");
       const ingest = await ingestCsvFile(settings, text, sourceLabel);
       setLatestSessionId(ingest.sessionId);
+      setBlockingMessage("Calculating surveys...");
+      setBlockingDetail(`Rows imported: ${ingest.insertedRows}; rejected: ${ingest.rejected}`);
+      const downstreamStarted = performance.now();
       const result = await runDownstreamFromStore(settings, ingest.sessionId);
-      setRows(result.rows);
+      const downstreamMs = performance.now() - downstreamStarted;
+      applyRowsToUi(result.rows, true);
       const nextErrors = [...result.errors];
       if (ingest.rejected > 0) {
         nextErrors.push(`ingest_rejected ${ingest.rejected} row(s)`);
       }
+      nextErrors.push(
+        `perf_import parse_ms=${ingest.parseMs.toFixed(0)} finalize_ms=${ingest.finalizeMs.toFixed(0)} total_ms=${ingest.totalMs.toFixed(0)}`
+      );
+      nextErrors.push(`perf_downstream total_ms=${downstreamMs.toFixed(0)} rows=${result.rows.length}`);
       setErrors(nextErrors);
-      setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
     } finally {
       setSurveyCalcDepth((n) => Math.max(0, n - 1));
+      setBlockingDetail(null);
+    }
+  };
+
+  const processCsvChunks = async (chunks: AsyncIterable<string>, sourceLabel: string): Promise<void> => {
+    setSurveyCalcDepth((n) => n + 1);
+    uiRowCapNotifiedRef.current = false;
+    try {
+      setBlockingMessage("Importing CSV...");
+      setBlockingDetail("Starting stream parse...");
+      const onProgress = (progress: IngestProgress): void => {
+        if (progress.phase === "finalizing") {
+          setBlockingMessage("Finalizing import...");
+          setBlockingDetail(`Rows read: ${progress.rowsRead}; inserted: ${progress.insertedRows}; rejected: ${progress.rejectedRows}`);
+          return;
+        }
+        setBlockingMessage("Importing CSV...");
+        setBlockingDetail(`Rows read: ${progress.rowsRead}; inserted: ${progress.insertedRows}; rejected: ${progress.rejectedRows}`);
+      };
+      const ingest = await ingestCsvChunks(settings, chunks, sourceLabel, onProgress);
+      setLatestSessionId(ingest.sessionId);
+      setBlockingMessage("Calculating surveys...");
+      setBlockingDetail(`Rows imported: ${ingest.insertedRows}; rejected: ${ingest.rejected}`);
+      const downstreamStarted = performance.now();
+      const result = await runDownstreamFromStore(settings, ingest.sessionId);
+      const downstreamMs = performance.now() - downstreamStarted;
+      applyRowsToUi(result.rows, true);
+      const nextErrors = [...result.errors];
+      if (ingest.rejected > 0) {
+        nextErrors.push(`ingest_rejected ${ingest.rejected} row(s)`);
+      }
+      nextErrors.push(
+        `perf_import parse_ms=${ingest.parseMs.toFixed(0)} finalize_ms=${ingest.finalizeMs.toFixed(0)} total_ms=${ingest.totalMs.toFixed(0)}`
+      );
+      nextErrors.push(`perf_downstream total_ms=${downstreamMs.toFixed(0)} rows=${result.rows.length}`);
+      setErrors(nextErrors);
+    } finally {
+      setSurveyCalcDepth((n) => Math.max(0, n - 1));
+      setBlockingDetail(null);
     }
   };
 
@@ -412,14 +511,17 @@ export default function App(): JSX.Element {
     }
     try {
       setBlockingMessage("Calculating surveys...");
+      setBlockingDetail("Re-running downstream processing for current session");
+      const downstreamStarted = performance.now();
       const result = await runDownstreamFromStore(settings, latestSessionId);
-      setRows(result.rows);
-      setErrors(result.errors);
-      setCurrent(result.rows.length > 0 ? result.rows.length - 1 : 0);
+      const downstreamMs = performance.now() - downstreamStarted;
+      applyRowsToUi(result.rows, true);
+      setErrors([...result.errors, `perf_downstream total_ms=${downstreamMs.toFixed(0)} rows=${result.rows.length}`]);
     } catch (err) {
       pushError(`recalc_failed ${String(err)}`);
     } finally {
       setBlockingMessage(null);
+      setBlockingDetail(null);
     }
   };
 
@@ -431,6 +533,7 @@ export default function App(): JSX.Element {
     }
     witsMergeCacheRef.current.flushAll();
     setRows([]);
+    uiRowCapNotifiedRef.current = false;
     setErrors([]);
     setCurrent(0);
     setPlaying(false);
@@ -440,21 +543,12 @@ export default function App(): JSX.Element {
 
   const handleLoadCsv = async (): Promise<void> => {
     try {
-      if (isNativeTauri) {
-        const path = await open({ multiple: false, filters: [{ name: "CSV", extensions: ["csv"] }] });
-        if (!path || typeof path !== "string") {
-          return;
-        }
-        setBlockingMessage("Reading file...");
-        const text = await invoke<string>("read_text_file", { path });
-        await processCsvText(text, path);
-        setBlockingMessage(null);
-        return;
-      }
+      // Use the browser file input in all modes so CSV can be streamed in chunks.
       csvFileInputRef.current?.click();
     } catch (err) {
       pushError(`load_csv_failed ${String(err)}`);
       setBlockingMessage(null);
+      setBlockingDetail(null);
     }
   };
 
@@ -492,12 +586,20 @@ export default function App(): JSX.Element {
     }
     try {
       setBlockingMessage("Reading file...");
-      const text = await file.text();
-      await processCsvText(text, file.name || "upload.csv");
+      setBlockingDetail("Loading CSV from selected file");
+      if (typeof TextDecoderStream !== "undefined" && typeof file.stream === "function") {
+        const textStream = file.stream().pipeThrough(new TextDecoderStream());
+        await processCsvChunks(streamToAsyncTextChunks(textStream), file.name || "upload.csv");
+      } else {
+        const text = await file.text();
+        await processCsvText(text, file.name || "upload.csv");
+      }
       setBlockingMessage(null);
+      setBlockingDetail(null);
     } catch (err) {
       pushError(`read_csv_file_failed ${String(err)}`);
       setBlockingMessage(null);
+      setBlockingDetail(null);
     } finally {
       event.target.value = "";
     }
@@ -520,7 +622,7 @@ export default function App(): JSX.Element {
           <button onClick={() => void handleStopWits()}>Stop WITS</button>
         </div>
       </header>
-      {blockingMessage !== null ? <BlockingOverlay message={blockingMessage} /> : null}
+      {blockingMessage !== null ? <BlockingOverlay message={blockingMessage} detail={blockingDetail ?? undefined} /> : null}
       {!isNativeTauri && (
         <div className="panel">
           Browser mode detected. Run with <code>npm run tauri dev</code> for WITS commands and native dialogs.

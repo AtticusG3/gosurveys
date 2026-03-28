@@ -1,86 +1,10 @@
 import type { Database } from "sql.js";
 
 import type { AppSettings } from "../data/types";
-import { buildPumpFlowDerivedStates, parseRowTimeMs } from "../compute/bhaSurvey";
-import type { CanonicalTelemetryRow } from "./canonicalTypes";
-import { canonicalToPipelineInput, pipelineInputToRawRow, sortCanonicalRows } from "./normalise";
+import { parseRowTimeMs } from "../compute/bhaSurvey";
 
 function randomId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 11)}`;
-}
-
-function loadCanonicalForSession(db: Database, sessionId: string): CanonicalTelemetryRow[] {
-  const st = db.prepare(`
-    SELECT * FROM canonical_telemetry WHERE session_id = ? ORDER BY sequence_index ASC
-  `);
-  st.bind([sessionId]);
-  const out: CanonicalTelemetryRow[] = [];
-  while (st.step()) {
-    const r = st.getAsObject() as Record<string, unknown>;
-    out.push({
-      id: String(r.id),
-      sessionId: String(r.session_id),
-      sequenceIndex: Number(r.sequence_index),
-      sourceType: r.source_type === "csv" ? "csv" : "wits_tcp",
-      sourceRecordId: r.source_record_id ? String(r.source_record_id) : null,
-      eventTimeMs: Number(r.event_time_ms),
-      receiveTimeMs: Number(r.receive_time_ms),
-      ingestTimeMs: Number(r.ingest_time_ms),
-      timestampDisplay: String(r.timestamp_display),
-      originalTimestampRaw: r.original_timestamp_raw ? String(r.original_timestamp_raw) : null,
-      bitDepthM: r.bit_depth_m === null ? null : Number(r.bit_depth_m),
-      holeDepthM: r.hole_depth_m === null ? null : Number(r.hole_depth_m),
-      blockPositionM: r.block_position_m === null ? null : Number(r.block_position_m),
-      hookloadKn: r.hookload_kn === null ? null : Number(r.hookload_kn),
-      ropMPerHr: r.rop_m_per_hr === null ? null : Number(r.rop_m_per_hr),
-      rpm: r.rpm === null ? null : Number(r.rpm),
-      torque: r.torque === null ? null : Number(r.torque),
-      pumpRate1Lpm: r.pump_rate_1_lpm === null ? null : Number(r.pump_rate_1_lpm),
-      pumpRate2Lpm: r.pump_rate_2_lpm === null ? null : Number(r.pump_rate_2_lpm),
-      pumpRate3Lpm: r.pump_rate_3_lpm === null ? null : Number(r.pump_rate_3_lpm),
-      pumpRateTotalLpm: r.pump_rate_total_lpm === null ? null : Number(r.pump_rate_total_lpm),
-      sppKpa: r.spp_kpa === null ? null : Number(r.spp_kpa),
-      wobKn: r.wob_kn === null ? null : Number(r.wob_kn),
-      gx: r.gx === null ? null : Number(r.gx),
-      gy: r.gy === null ? null : Number(r.gy),
-      gz: r.gz === null ? null : Number(r.gz),
-      bx: r.bx === null ? null : Number(r.bx),
-      by: r.by === null ? null : Number(r.by),
-      bz: r.bz === null ? null : Number(r.bz),
-      incDeg: r.inc_deg === null ? null : Number(r.inc_deg),
-      aziDeg: r.azi_deg === null ? null : Number(r.azi_deg),
-      toolfaceDeg: r.toolface_deg === null ? null : Number(r.toolface_deg),
-      nearBitIncDeg: r.near_bit_inc_deg === null ? null : Number(r.near_bit_inc_deg),
-      qualityFlags: Number(r.quality_flags ?? 0),
-      dedupKey: String(r.dedup_key),
-      provenanceJson: String(r.provenance_json ?? "{}")
-    });
-  }
-  st.free();
-  return out;
-}
-
-function prePumpsOnDepthM(
-  rowIdx: number,
-  rows: import("../data/types").RawRow[],
-  pumpDerived: ReturnType<typeof buildPumpFlowDerivedStates>,
-  settings: AppSettings
-): number | null {
-  const row = rows[rowIdx];
-  const bit = row.bitDepthM;
-  if (bit === null) return null;
-  const sd = settings.surveyDepth;
-  const maxLookMs = Math.max(0, sd.maxFlowOffLookbackMinutes) * 60_000;
-  const surveyMs = parseRowTimeMs(row.timestamp, row.rowIndex);
-  for (let j = rowIdx - 1; j >= 0; j -= 1) {
-    const prev = rows[j];
-    const prevMs = parseRowTimeMs(prev.timestamp, prev.rowIndex);
-    if (surveyMs - prevMs > maxLookMs) break;
-    if (pumpDerived[j] === "off" && prev.bitDepthM !== null) {
-      return prev.bitDepthM;
-    }
-  }
-  return bit;
 }
 
 /**
@@ -91,34 +15,85 @@ export function refreshSurveyStationsForSession(db: Database, sessionId: string,
     sessionId
   ]);
   db.run("DELETE FROM survey_stations WHERE session_id = ?", [sessionId]);
-
-  const canonical = sortCanonicalRows(loadCanonicalForSession(db, sessionId));
-  const inputs = canonical.map((c, i) => canonicalToPipelineInput(c, i));
-  const rawRows = inputs.map(pipelineInputToRawRow);
-  const pumpDerived = buildPumpFlowDerivedStates(rawRows, settings.surveyDepth);
+  const sd = settings.surveyDepth;
+  const pumpOnLpm = sd.pumpOnLpm;
+  const maxLookMs = Math.max(0, sd.maxFlowOffLookbackMinutes) * 60_000;
+  let lastPumpOffDepth: number | null = null;
+  let lastPumpOffTimeMs: number | null = null;
+  let rowIndex = 0;
+  const st = db.prepare(`
+    SELECT
+      id,
+      sequence_index,
+      event_time_ms,
+      timestamp_display,
+      bit_depth_m,
+      gx, gy, gz,
+      bx, by, bz,
+      inc_deg, azi_deg, toolface_deg,
+      quality_flags,
+      pump_rate_1_lpm,
+      pump_rate_2_lpm,
+      pump_rate_3_lpm,
+      pump_rate_total_lpm
+    FROM canonical_telemetry
+    WHERE session_id = ?
+    ORDER BY
+      event_time_ms ASC,
+      CAST(json_extract(provenance_json, '$.sourceOrdinal') AS INTEGER) ASC,
+      id ASC
+  `);
+  st.bind([sessionId]);
 
   let stationIndex = 0;
   let inserted = 0;
-  for (let i = 0; i < canonical.length; i += 1) {
-    const c = canonical[i];
-    const gx = c.gx;
-    const gy = c.gy;
-    const gz = c.gz;
-    const bx = c.bx;
-    const by = c.by;
-    const bz = c.bz;
+  while (st.step()) {
+    const currentRowIndex = rowIndex;
+    rowIndex += 1;
+    const c = st.getAsObject() as Record<string, unknown>;
+    const gx = c.gx === null ? null : Number(c.gx);
+    const gy = c.gy === null ? null : Number(c.gy);
+    const gz = c.gz === null ? null : Number(c.gz);
+    const bx = c.bx === null ? null : Number(c.bx);
+    const by = c.by === null ? null : Number(c.by);
+    const bz = c.bz === null ? null : Number(c.bz);
     const hasGb = gx !== null && gy !== null && gz !== null && bx !== null && by !== null && bz !== null;
-    const hasIncAzi = c.incDeg !== null && c.aziDeg !== null;
+    const hasIncAzi = c.inc_deg !== null && c.azi_deg !== null;
     if (!hasGb && !hasIncAzi) continue;
 
-    const nominal = c.bitDepthM;
-    const pre = prePumpsOnDepthM(i, rawRows, pumpDerived, settings);
+    const nominal = c.bit_depth_m === null ? null : Number(c.bit_depth_m);
+    const timestampDisplay = String(c.timestamp_display ?? "");
+    const eventTimeMs = Number(c.event_time_ms);
+    const fallbackTimeMs = parseRowTimeMs(timestampDisplay, currentRowIndex);
+    const sampleTimeMs = Number.isFinite(eventTimeMs) ? eventTimeMs : fallbackTimeMs;
+    const p1 = c.pump_rate_1_lpm === null ? null : Number(c.pump_rate_1_lpm);
+    const p2 = c.pump_rate_2_lpm === null ? null : Number(c.pump_rate_2_lpm);
+    const p3 = c.pump_rate_3_lpm === null ? null : Number(c.pump_rate_3_lpm);
+    const pTotal = c.pump_rate_total_lpm === null ? null : Number(c.pump_rate_total_lpm);
+    let pumpsLpm = 0;
+    if (pTotal !== null) {
+      pumpsLpm = Math.max(0, pTotal);
+    } else {
+      if (p1 !== null) pumpsLpm += Math.max(0, p1);
+      if (p2 !== null) pumpsLpm += Math.max(0, p2);
+      if (p3 !== null) pumpsLpm += Math.max(0, p3);
+    }
+    if (pumpsLpm < pumpOnLpm && nominal !== null) {
+      lastPumpOffDepth = nominal;
+      lastPumpOffTimeMs = sampleTimeMs;
+    }
+    const pre =
+      lastPumpOffDepth !== null &&
+      lastPumpOffTimeMs !== null &&
+      sampleTimeMs - lastPumpOffTimeMs <= maxLookMs
+        ? lastPumpOffDepth
+        : nominal;
     const sid = randomId("svy");
     const prov = {
       hasRawVectors: hasGb,
       hasTransmittedIncAzi: hasIncAzi,
-      canonicalRowId: c.id,
-      sequenceIndex: c.sequenceIndex
+      canonicalRowId: String(c.id),
+      sequenceIndex: Number(c.sequence_index)
     };
     db.run(
       `INSERT INTO survey_stations (
@@ -132,21 +107,21 @@ export function refreshSurveyStationsForSession(db: Database, sessionId: string,
         sid,
         sessionId,
         stationIndex,
-        c.id,
-        c.eventTimeMs,
+        String(c.id),
+        eventTimeMs,
         nominal,
         pre,
         nominal,
-        c.incDeg,
-        c.aziDeg,
-        c.toolfaceDeg,
+        c.inc_deg === null ? null : Number(c.inc_deg),
+        c.azi_deg === null ? null : Number(c.azi_deg),
+        c.toolface_deg === null ? null : Number(c.toolface_deg),
         gx,
         gy,
         gz,
         bx,
         by,
         bz,
-        c.qualityFlags,
+        Number(c.quality_flags ?? 0),
         JSON.stringify(prov)
       ]
     );
@@ -154,10 +129,11 @@ export function refreshSurveyStationsForSession(db: Database, sessionId: string,
     db.run(
       `INSERT INTO survey_components (id, survey_station_id, component_index, canonical_row_id, role)
        VALUES (?,?,?,?,?)`,
-      [cid, sid, 0, c.id, hasGb ? "maggrav" : "inc_azi"]
+      [cid, sid, 0, String(c.id), hasGb ? "maggrav" : "inc_azi"]
     );
     stationIndex += 1;
     inserted += 1;
   }
+  st.free();
   return inserted;
 }

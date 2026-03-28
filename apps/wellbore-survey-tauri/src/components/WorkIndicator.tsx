@@ -1,9 +1,10 @@
-export function BlockingOverlay(props: { message: string }): JSX.Element {
+export function BlockingOverlay(props: { message: string; detail?: string }): JSX.Element {
   return (
     <div className="app-busy-overlay" role="status" aria-live="polite" aria-busy="true">
       <div className="app-busy-card">
         <div className="app-busy-spinner app-busy-spinner-lg" aria-hidden />
         <p className="app-busy-text">{props.message}</p>
+        {props.detail ? <p className="app-busy-text">{props.detail}</p> : null}
       </div>
     </div>
   );

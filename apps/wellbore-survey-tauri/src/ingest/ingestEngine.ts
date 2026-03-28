@@ -1,8 +1,8 @@
-import type { Database } from "sql.js";
+import type { Database, Statement } from "sql.js";
 
 import type { AppSettings, WitsRecord } from "../data/types";
 import { processRows, type ProcessResult } from "../compute/pipeline";
-import { parseCsvToRowsWithRaw } from "../data/csv";
+import { parseCsvChunksWithRaw, parseCsvTextWithRaw } from "../data/csv";
 import { mapWitsFrameToRow } from "../data/wits";
 import type { PipelineInputRow } from "./canonicalTypes";
 import {
@@ -16,7 +16,6 @@ import {
   canonicalToPipelineInput,
   normaliseContextForSession,
   rawRowToCanonical,
-  sortCanonicalRows,
   updateLastEmitted
 } from "./normalise";
 import { refreshSurveyStationsForSession } from "./surveyExtract";
@@ -60,18 +59,70 @@ function insertRejected(
   stage: import("./canonicalTypes").RejectedRecord["stage"],
   reasonCode: string,
   detail: string | null,
-  rawSnippet: string | null
+  rawSnippet: string | null,
+  insertStmt?: Statement
 ): void {
   const id = randomId("rej");
+  const params = [id, sessionId, sourceRecordId, stage, reasonCode, detail, rawSnippet, Date.now()];
+  if (insertStmt) {
+    insertStmt.run(params);
+    return;
+  }
   db.run(
     `INSERT INTO rejected_records (id, session_id, source_record_id, stage, reason_code, detail, raw_snippet, created_at_ms)
      VALUES (?,?,?,?,?,?,?,?)`,
-    [id, sessionId, sourceRecordId, stage, reasonCode, detail, rawSnippet, Date.now()]
+    params
   );
 }
 
-function upsertCanonical(db: Database, row: import("./canonicalTypes").CanonicalTelemetryRow): boolean {
+function canonicalInsertParams(row: import("./canonicalTypes").CanonicalTelemetryRow): Array<string | number | null> {
+  return [
+    row.id,
+    row.sessionId,
+    row.sequenceIndex,
+    row.sourceType === "csv" ? "csv" : "wits_tcp",
+    row.sourceRecordId,
+    row.eventTimeMs,
+    row.receiveTimeMs,
+    row.ingestTimeMs,
+    row.timestampDisplay,
+    row.originalTimestampRaw,
+    row.bitDepthM,
+    row.holeDepthM,
+    row.blockPositionM,
+    row.hookloadKn,
+    row.ropMPerHr,
+    row.rpm,
+    row.torque,
+    row.pumpRate1Lpm,
+    row.pumpRate2Lpm,
+    row.pumpRate3Lpm,
+    row.pumpRateTotalLpm,
+    row.sppKpa,
+    row.wobKn,
+    row.gx,
+    row.gy,
+    row.gz,
+    row.bx,
+    row.by,
+    row.bz,
+    row.incDeg,
+    row.aziDeg,
+    row.toolfaceDeg,
+    row.nearBitIncDeg,
+    row.qualityFlags,
+    row.dedupKey,
+    row.provenanceJson
+  ];
+}
+
+function upsertCanonical(db: Database, row: import("./canonicalTypes").CanonicalTelemetryRow, insertStmt?: Statement): boolean {
+  const params = canonicalInsertParams(row);
   try {
+    if (insertStmt) {
+      insertStmt.run(params);
+      return true;
+    }
     db.run(
       `INSERT INTO canonical_telemetry (
         id, session_id, sequence_index, source_type, source_record_id,
@@ -86,66 +137,12 @@ function upsertCanonical(db: Database, row: import("./canonicalTypes").Canonical
       ) VALUES (
         ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
       )`,
-      [
-        row.id,
-        row.sessionId,
-        row.sequenceIndex,
-        row.sourceType === "csv" ? "csv" : "wits_tcp",
-        row.sourceRecordId,
-        row.eventTimeMs,
-        row.receiveTimeMs,
-        row.ingestTimeMs,
-        row.timestampDisplay,
-        row.originalTimestampRaw,
-        row.bitDepthM,
-        row.holeDepthM,
-        row.blockPositionM,
-        row.hookloadKn,
-        row.ropMPerHr,
-        row.rpm,
-        row.torque,
-        row.pumpRate1Lpm,
-        row.pumpRate2Lpm,
-        row.pumpRate3Lpm,
-        row.pumpRateTotalLpm,
-        row.sppKpa,
-        row.wobKn,
-        row.gx,
-        row.gy,
-        row.gz,
-        row.bx,
-        row.by,
-        row.bz,
-        row.incDeg,
-        row.aziDeg,
-        row.toolfaceDeg,
-        row.nearBitIncDeg,
-        row.qualityFlags,
-        row.dedupKey,
-        row.provenanceJson
-      ]
+      params
     );
     return true;
   } catch {
     return false;
   }
-}
-
-function renumberSequences(db: Database, sessionId: string): void {
-  const st = db.prepare(
-    "SELECT id FROM canonical_telemetry WHERE session_id = ? ORDER BY event_time_ms ASC, id ASC"
-  );
-  st.bind([sessionId]);
-  const ids: string[] = [];
-  while (st.step()) {
-    ids.push(String((st.getAsObject() as { id: string }).id));
-  }
-  st.free();
-  const upd = db.prepare("UPDATE canonical_telemetry SET sequence_index = ? WHERE id = ?");
-  for (let i = 0; i < ids.length; i += 1) {
-    upd.run([i, ids[i]]);
-  }
-  upd.free();
 }
 
 export async function ensureActiveWitsSession(sourceLabel: string): Promise<string> {
@@ -182,6 +179,16 @@ export interface IngestCsvResult {
   sessionId: string;
   insertedRows: number;
   rejected: number;
+  parseMs: number;
+  finalizeMs: number;
+  totalMs: number;
+}
+
+export interface IngestProgress {
+  phase: "parsing" | "finalizing";
+  rowsRead: number;
+  insertedRows: number;
+  rejectedRows: number;
 }
 
 export async function ingestCsvFile(
@@ -190,6 +197,7 @@ export async function ingestCsvFile(
   sourceLabel: string
 ): Promise<IngestCsvResult> {
   const db = await getIngestDb();
+  const totalStartedMs = performance.now();
   const now = Date.now();
   const sessionId = randomId("ses");
   const fingerprint = simpleFingerprint(csvText);
@@ -200,18 +208,38 @@ export async function ingestCsvFile(
   );
   const sctx = { lastEmitted: null, startedAtMs: now };
   sessionCtxById.set(sessionId, sctx);
+  const insertSourceStmt = db.prepare(
+    `INSERT INTO source_records (id, session_id, source_ordinal, source_type, raw_payload, parsed_at_ms)
+     VALUES (?,?,?,?,?,?)`
+  );
+  const insertRejectedStmt = db.prepare(
+    `INSERT INTO rejected_records (id, session_id, source_record_id, stage, reason_code, detail, raw_snippet, created_at_ms)
+     VALUES (?,?,?,?,?,?,?,?)`
+  );
+  const insertCanonicalStmt = db.prepare(
+    `INSERT INTO canonical_telemetry (
+      id, session_id, sequence_index, source_type, source_record_id,
+      event_time_ms, receive_time_ms, ingest_time_ms, timestamp_display, original_timestamp_raw,
+      bit_depth_m, hole_depth_m, block_position_m, hookload_kn,
+      rop_m_per_hr, rpm, torque,
+      pump_rate_1_lpm, pump_rate_2_lpm, pump_rate_3_lpm, pump_rate_total_lpm,
+      spp_kpa, wob_kn,
+      gx, gy, gz, bx, by, bz,
+      inc_deg, azi_deg, toolface_deg, near_bit_inc_deg,
+      quality_flags, dedup_key, provenance_json
+    ) VALUES (
+      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+    )`
+  );
 
-  const parsed = parseCsvToRowsWithRaw(csvText, settings.csvMapping, settings.csvSentinels);
   let inserted = 0;
   let rejected = 0;
-
-  for (const pr of parsed) {
+  const parseStartedMs = performance.now();
+  db.run("BEGIN TRANSACTION");
+  try {
+    await parseCsvTextWithRaw(csvText, settings.csvMapping, settings.csvSentinels, async (pr) => {
     const srcId = randomId("src");
-    db.run(
-      `INSERT INTO source_records (id, session_id, source_ordinal, source_type, raw_payload, parsed_at_ms)
-       VALUES (?,?,?,?,?,?)`,
-      [srcId, sessionId, pr.rowIndex + 1, "csv", pr.rawLine.slice(0, 65536), now]
-    );
+    insertSourceStmt.run([srcId, sessionId, pr.rowIndex + 1, "csv", "", now]);
 
     const nctx = normaliseContextForSession(sessionId, "csv", srcId, now, now, sctx.startedAtMs, INGEST_RULES_VERSION, pr.rowIndex + 1);
     nctx.lastEmitted = sctx.lastEmitted;
@@ -226,28 +254,166 @@ export async function ingestCsvFile(
         out.rejection.stage,
         out.rejection.reasonCode,
         out.rejection.detail ?? null,
-        pr.rawLine.slice(0, 500)
+        pr.rawLine.slice(0, 500),
+        insertRejectedStmt
       );
       sctx.lastEmitted = nctx.lastEmitted;
-      continue;
+      return;
     }
     if (out.row) {
-      const ok = upsertCanonical(db, out.row);
+      out.row.sequenceIndex = pr.rowIndex;
+      const ok = upsertCanonical(db, out.row, insertCanonicalStmt);
       if (ok) {
         inserted += 1;
         updateLastEmitted(nctx, out.row);
       } else {
         rejected += 1;
-        insertRejected(db, sessionId, srcId, "dedupe", "dedup_exact_same_key", "session+dedup_key", null);
+        insertRejected(db, sessionId, srcId, "dedupe", "dedup_exact_same_key", "session+dedup_key", null, insertRejectedStmt);
       }
       sctx.lastEmitted = nctx.lastEmitted;
     }
+    });
+    db.run("COMMIT");
+  } catch (err) {
+    db.run("ROLLBACK");
+    throw err;
+  } finally {
+    insertSourceStmt.free();
+    insertRejectedStmt.free();
+    insertCanonicalStmt.free();
   }
+  const parseMs = performance.now() - parseStartedMs;
 
-  renumberSequences(db, sessionId);
+  const finalizeStartedMs = performance.now();
   refreshSurveyStationsForSession(db, sessionId, settings);
   schedulePersistIngestDb();
-  return { sessionId, insertedRows: inserted, rejected };
+  const finalizeMs = performance.now() - finalizeStartedMs;
+  return {
+    sessionId,
+    insertedRows: inserted,
+    rejected,
+    parseMs,
+    finalizeMs,
+    totalMs: performance.now() - totalStartedMs
+  };
+}
+
+export async function ingestCsvChunks(
+  settings: AppSettings,
+  chunks: AsyncIterable<string>,
+  sourceLabel: string,
+  onProgress?: (progress: IngestProgress) => void
+): Promise<IngestCsvResult> {
+  const db = await getIngestDb();
+  const totalStartedMs = performance.now();
+  const now = Date.now();
+  const sessionId = randomId("ses");
+  db.run(
+    `INSERT INTO ingest_sessions (id, well_id, source_type, source_label, started_at_ms, ended_at_ms, ingest_rules_version, content_fingerprint, created_at_ms)
+     VALUES (?,?,?,?,?,?,?,?,?)`,
+    [sessionId, DEFAULT_WELL_ID, "csv", sourceLabel, now, now, INGEST_RULES_VERSION, null, now]
+  );
+  const sctx = { lastEmitted: null, startedAtMs: now };
+  sessionCtxById.set(sessionId, sctx);
+  const insertSourceStmt = db.prepare(
+    `INSERT INTO source_records (id, session_id, source_ordinal, source_type, raw_payload, parsed_at_ms)
+     VALUES (?,?,?,?,?,?)`
+  );
+  const insertRejectedStmt = db.prepare(
+    `INSERT INTO rejected_records (id, session_id, source_record_id, stage, reason_code, detail, raw_snippet, created_at_ms)
+     VALUES (?,?,?,?,?,?,?,?)`
+  );
+  const insertCanonicalStmt = db.prepare(
+    `INSERT INTO canonical_telemetry (
+      id, session_id, sequence_index, source_type, source_record_id,
+      event_time_ms, receive_time_ms, ingest_time_ms, timestamp_display, original_timestamp_raw,
+      bit_depth_m, hole_depth_m, block_position_m, hookload_kn,
+      rop_m_per_hr, rpm, torque,
+      pump_rate_1_lpm, pump_rate_2_lpm, pump_rate_3_lpm, pump_rate_total_lpm,
+      spp_kpa, wob_kn,
+      gx, gy, gz, bx, by, bz,
+      inc_deg, azi_deg, toolface_deg, near_bit_inc_deg,
+      quality_flags, dedup_key, provenance_json
+    ) VALUES (
+      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+    )`
+  );
+
+  let inserted = 0;
+  let rejected = 0;
+  let rowsRead = 0;
+  const parseStartedMs = performance.now();
+  db.run("BEGIN TRANSACTION");
+  try {
+    await parseCsvChunksWithRaw(chunks, settings.csvMapping, settings.csvSentinels, async (pr) => {
+    rowsRead += 1;
+    const srcId = randomId("src");
+    insertSourceStmt.run([srcId, sessionId, pr.rowIndex + 1, "csv", "", now]);
+
+    const nctx = normaliseContextForSession(sessionId, "csv", srcId, now, now, sctx.startedAtMs, INGEST_RULES_VERSION, pr.rowIndex + 1);
+    nctx.lastEmitted = sctx.lastEmitted;
+    const rowId = randomId("ct");
+    const out = rawRowToCanonical(nctx, pr.row, rowId);
+    if (out.rejection) {
+      rejected += 1;
+      insertRejected(
+        db,
+        sessionId,
+        srcId,
+        out.rejection.stage,
+        out.rejection.reasonCode,
+        out.rejection.detail ?? null,
+        pr.rawLine.slice(0, 500),
+        insertRejectedStmt
+      );
+      sctx.lastEmitted = nctx.lastEmitted;
+      if (onProgress && rowsRead % 1000 === 0) {
+        onProgress({ phase: "parsing", rowsRead, insertedRows: inserted, rejectedRows: rejected });
+      }
+      return;
+    }
+    if (out.row) {
+      out.row.sequenceIndex = pr.rowIndex;
+      const ok = upsertCanonical(db, out.row, insertCanonicalStmt);
+      if (ok) {
+        inserted += 1;
+        updateLastEmitted(nctx, out.row);
+      } else {
+        rejected += 1;
+        insertRejected(db, sessionId, srcId, "dedupe", "dedup_exact_same_key", "session+dedup_key", null, insertRejectedStmt);
+      }
+      sctx.lastEmitted = nctx.lastEmitted;
+    }
+    if (onProgress && rowsRead % 1000 === 0) {
+      onProgress({ phase: "parsing", rowsRead, insertedRows: inserted, rejectedRows: rejected });
+    }
+    });
+    db.run("COMMIT");
+  } catch (err) {
+    db.run("ROLLBACK");
+    throw err;
+  } finally {
+    insertSourceStmt.free();
+    insertRejectedStmt.free();
+    insertCanonicalStmt.free();
+  }
+  const parseMs = performance.now() - parseStartedMs;
+
+  if (onProgress) {
+    onProgress({ phase: "finalizing", rowsRead, insertedRows: inserted, rejectedRows: rejected });
+  }
+  const finalizeStartedMs = performance.now();
+  refreshSurveyStationsForSession(db, sessionId, settings);
+  schedulePersistIngestDb();
+  const finalizeMs = performance.now() - finalizeStartedMs;
+  return {
+    sessionId,
+    insertedRows: inserted,
+    rejected,
+    parseMs,
+    finalizeMs,
+    totalMs: performance.now() - totalStartedMs
+  };
 }
 
 export interface IngestWitsFramesResult {
@@ -311,6 +477,7 @@ export async function ingestWitsMergedFrames(
       continue;
     }
     if (out.row) {
+      out.row.sequenceIndex = maxOrd - 1;
       const ok = upsertCanonical(db, out.row);
       if (ok) {
         inserted += 1;
@@ -323,7 +490,6 @@ export async function ingestWitsMergedFrames(
     }
   }
 
-  renumberSequences(db, sessionId);
   refreshSurveyStationsForSession(db, sessionId, settings);
   schedulePersistIngestDb();
   return { sessionId, insertedRows: inserted, rejected };
@@ -332,54 +498,89 @@ export async function ingestWitsMergedFrames(
 export async function loadPipelineInputsFromStore(sessionId: string): Promise<PipelineInputRow[]> {
   const db = await getIngestDb();
   const st = db.prepare(`
-    SELECT * FROM canonical_telemetry WHERE session_id = ? ORDER BY sequence_index ASC
+    SELECT
+      id,
+      session_id,
+      source_type,
+      timestamp_display,
+      hole_depth_m,
+      bit_depth_m,
+      rop_m_per_hr,
+      rpm,
+      torque,
+      pump_rate_1_lpm,
+      pump_rate_2_lpm,
+      pump_rate_3_lpm,
+      pump_rate_total_lpm,
+      gx,
+      gy,
+      gz,
+      bx,
+      by,
+      bz,
+      inc_deg,
+      azi_deg,
+      toolface_deg,
+      near_bit_inc_deg
+    FROM canonical_telemetry
+    WHERE session_id = ?
+    ORDER BY
+      event_time_ms ASC,
+      CAST(json_extract(provenance_json, '$.sourceOrdinal') AS INTEGER) ASC,
+      id ASC
   `);
   st.bind([sessionId]);
-  const canonical: import("./canonicalTypes").CanonicalTelemetryRow[] = [];
+  const inputs: PipelineInputRow[] = [];
+  let rowIndex = 0;
   while (st.step()) {
     const r = st.getAsObject() as Record<string, unknown>;
-    canonical.push({
-      id: String(r.id),
-      sessionId: String(r.session_id),
-      sequenceIndex: Number(r.sequence_index),
-      sourceType: r.source_type === "csv" ? "csv" : "wits_tcp",
-      sourceRecordId: r.source_record_id ? String(r.source_record_id) : null,
-      eventTimeMs: Number(r.event_time_ms),
-      receiveTimeMs: Number(r.receive_time_ms),
-      ingestTimeMs: Number(r.ingest_time_ms),
-      timestampDisplay: String(r.timestamp_display),
-      originalTimestampRaw: r.original_timestamp_raw ? String(r.original_timestamp_raw) : null,
-      bitDepthM: r.bit_depth_m === null ? null : Number(r.bit_depth_m),
-      holeDepthM: r.hole_depth_m === null ? null : Number(r.hole_depth_m),
-      blockPositionM: r.block_position_m === null ? null : Number(r.block_position_m),
-      hookloadKn: r.hookload_kn === null ? null : Number(r.hookload_kn),
-      ropMPerHr: r.rop_m_per_hr === null ? null : Number(r.rop_m_per_hr),
-      rpm: r.rpm === null ? null : Number(r.rpm),
-      torque: r.torque === null ? null : Number(r.torque),
-      pumpRate1Lpm: r.pump_rate_1_lpm === null ? null : Number(r.pump_rate_1_lpm),
-      pumpRate2Lpm: r.pump_rate_2_lpm === null ? null : Number(r.pump_rate_2_lpm),
-      pumpRate3Lpm: r.pump_rate_3_lpm === null ? null : Number(r.pump_rate_3_lpm),
-      pumpRateTotalLpm: r.pump_rate_total_lpm === null ? null : Number(r.pump_rate_total_lpm),
-      sppKpa: r.spp_kpa === null ? null : Number(r.spp_kpa),
-      wobKn: r.wob_kn === null ? null : Number(r.wob_kn),
-      gx: r.gx === null ? null : Number(r.gx),
-      gy: r.gy === null ? null : Number(r.gy),
-      gz: r.gz === null ? null : Number(r.gz),
-      bx: r.bx === null ? null : Number(r.bx),
-      by: r.by === null ? null : Number(r.by),
-      bz: r.bz === null ? null : Number(r.bz),
-      incDeg: r.inc_deg === null ? null : Number(r.inc_deg),
-      aziDeg: r.azi_deg === null ? null : Number(r.azi_deg),
-      toolfaceDeg: r.toolface_deg === null ? null : Number(r.toolface_deg),
-      nearBitIncDeg: r.near_bit_inc_deg === null ? null : Number(r.near_bit_inc_deg),
-      qualityFlags: Number(r.quality_flags ?? 0),
-      dedupKey: String(r.dedup_key),
-      provenanceJson: String(r.provenance_json ?? "{}")
-    });
+    inputs.push(
+      canonicalToPipelineInput(
+        {
+          id: String(r.id),
+          sessionId: String(r.session_id),
+          sequenceIndex: rowIndex,
+          sourceType: r.source_type === "csv" ? "csv" : "wits_tcp",
+          sourceRecordId: null,
+          eventTimeMs: 0,
+          receiveTimeMs: 0,
+          ingestTimeMs: 0,
+          timestampDisplay: String(r.timestamp_display),
+          originalTimestampRaw: null,
+          bitDepthM: r.bit_depth_m === null ? null : Number(r.bit_depth_m),
+          holeDepthM: r.hole_depth_m === null ? null : Number(r.hole_depth_m),
+          blockPositionM: null,
+          hookloadKn: null,
+          ropMPerHr: r.rop_m_per_hr === null ? null : Number(r.rop_m_per_hr),
+          rpm: r.rpm === null ? null : Number(r.rpm),
+          torque: r.torque === null ? null : Number(r.torque),
+          pumpRate1Lpm: r.pump_rate_1_lpm === null ? null : Number(r.pump_rate_1_lpm),
+          pumpRate2Lpm: r.pump_rate_2_lpm === null ? null : Number(r.pump_rate_2_lpm),
+          pumpRate3Lpm: r.pump_rate_3_lpm === null ? null : Number(r.pump_rate_3_lpm),
+          pumpRateTotalLpm: r.pump_rate_total_lpm === null ? null : Number(r.pump_rate_total_lpm),
+          sppKpa: null,
+          wobKn: null,
+          gx: r.gx === null ? null : Number(r.gx),
+          gy: r.gy === null ? null : Number(r.gy),
+          gz: r.gz === null ? null : Number(r.gz),
+          bx: r.bx === null ? null : Number(r.bx),
+          by: r.by === null ? null : Number(r.by),
+          bz: r.bz === null ? null : Number(r.bz),
+          incDeg: r.inc_deg === null ? null : Number(r.inc_deg),
+          aziDeg: r.azi_deg === null ? null : Number(r.azi_deg),
+          toolfaceDeg: r.toolface_deg === null ? null : Number(r.toolface_deg),
+          nearBitIncDeg: r.near_bit_inc_deg === null ? null : Number(r.near_bit_inc_deg),
+          qualityFlags: 0,
+          dedupKey: "",
+          provenanceJson: "{}"
+        },
+        rowIndex
+      )
+    );
+    rowIndex += 1;
   }
   st.free();
-  const sorted = sortCanonicalRows(canonical);
-  return sorted.map((c, i) => canonicalToPipelineInput(c, i));
+  return inputs;
 }
 
 export async function runDownstreamFromStore(settings: AppSettings, sessionId: string): Promise<ProcessResult> {

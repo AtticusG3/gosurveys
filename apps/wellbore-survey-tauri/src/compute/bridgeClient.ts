@@ -101,6 +101,8 @@ interface RecalcReply {
 }
 
 const BRIDGE_TIMEOUT_MS = 8000;
+const MWD_BATCH_TIMEOUT_MS = 180000;
+const MWD_BATCH_CHUNK_SIZE = 256;
 
 async function postJson<TReq, TReply>(url: string, body: TReq, timeoutMs = BRIDGE_TIMEOUT_MS): Promise<TReply> {
   const maxAttempts = 2;
@@ -189,8 +191,8 @@ export async function computeMwdBatch(
     return { results: [], errors: [] };
   }
   const gate = settings.geomagnetic.sucopGate;
-  const req = {
-    rows,
+  const makeReq = (batchRows: typeof rows) => ({
+    rows: batchRows,
     btotal: bTotalGaussFromNanotesla(settings.geomagnetic.bTotal),
     dipAngle: degToRad(settings.geomagnetic.dipAngleDeg),
     decl: degToRad(settings.geomagnetic.declinationDeg),
@@ -211,26 +213,41 @@ export async function computeMwdBatch(
       hasPreviousState: false,
       previousState: "DISABLED" as const
     }
-  };
-  const reply = await postJson<
-    typeof req,
-    { results: MwdReply[]; errors: string[] }
-  >(`${settings.bridgeUrl}/api/mwd-batch`, req, 180000);
-  return {
-    results: reply.results.map((r, i) => {
-      if (reply.errors[i]) {
-        return null;
+  });
+
+  const allResults: Array<MwdSolvedResult | null> = new Array(rows.length).fill(null);
+  const allErrors: string[] = new Array(rows.length).fill("");
+  for (let offset = 0; offset < rows.length; offset += MWD_BATCH_CHUNK_SIZE) {
+    const batchRows = rows.slice(offset, offset + MWD_BATCH_CHUNK_SIZE);
+    const req = makeReq(batchRows);
+    const reply = await postJson<
+      typeof req,
+      { results: MwdReply[]; errors: string[] }
+    >(`${settings.bridgeUrl}/api/mwd-batch`, req, MWD_BATCH_TIMEOUT_MS);
+    for (let i = 0; i < batchRows.length; i += 1) {
+      const err = reply.errors[i];
+      const globalIndex = offset + i;
+      if (err) {
+        allErrors[globalIndex] = err;
+        allResults[globalIndex] = null;
+        continue;
       }
-      return {
+      const r = reply.results[i];
+      if (!r) {
+        allErrors[globalIndex] = "empty_mwd_reply";
+        allResults[globalIndex] = null;
+        continue;
+      }
+      allResults[globalIndex] = {
         tfDeg: radToDeg(r.toolface),
         incDeg: radToDeg(r.inc),
         aziDeg: radToDeg(r.aziCorrected),
         gate: r.gate,
         bzCorrApplied: r.bzCorrApplied
       };
-    }),
-    errors: reply.errors
-  };
+    }
+  }
+  return { results: allResults, errors: allErrors };
 }
 
 export async function recalcChain(settings: AppSettings, stations: ChainStation[]): Promise<ChainStation[]> {

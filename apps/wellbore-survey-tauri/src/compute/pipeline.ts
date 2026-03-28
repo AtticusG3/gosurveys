@@ -440,11 +440,21 @@ async function computeSurveysFromPreparedRows(
         settings,
         rawCandidates.map((c) => ({ gx: c.gx, gy: c.gy, gz: c.gz, bx: c.bx, by: c.by, bz: c.bz }))
       );
+      let socketReuseErrorCount = 0;
+      let socketReuseErrorSampleRow = -1;
       for (let i = 0; i < rawCandidates.length; i += 1) {
         const solved = batch.results[i];
         if (!solved || batch.errors[i]) {
           if (batch.errors[i]) {
-            errors.push(`row ${out[rawCandidates[i].idx].rowIndex}: mwd ${batch.errors[i]}`);
+            const mwdErr = String(batch.errors[i]);
+            if (mwdErr.includes("Only one usage of each socket address")) {
+              socketReuseErrorCount += 1;
+              if (socketReuseErrorSampleRow < 0) {
+                socketReuseErrorSampleRow = out[rawCandidates[i].idx].rowIndex;
+              }
+            } else {
+              errors.push(`row ${out[rawCandidates[i].idx].rowIndex}: mwd ${mwdErr}`);
+            }
           }
           continue;
         }
@@ -464,6 +474,11 @@ async function computeSurveysFromPreparedRows(
         if (gate?.disagreesLegacy) {
           errors.push(`row ${out[rawCandidates[i].idx].rowIndex}: sucop_gate_disagrees_legacy mode=${gate.mode}`);
         }
+      }
+      if (socketReuseErrorCount > 0) {
+        errors.push(
+          `mwd_socket_exhaustion rows=${socketReuseErrorCount} first_row=${socketReuseErrorSampleRow} endpoint=${settings.bridgeUrl}`
+        );
       }
     } catch (err) {
       bridgeUnavailable = true;
@@ -999,14 +1014,6 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
   const bitLeadBootstrap = bootstrapBitLeadM(settings);
   const pass1 = buildPreparedRows(settings, rows, bitLeadBootstrap);
   classifyRigStates(pass1);
-  const pass1Errors: string[] = [];
-  await computeSurveysFromPreparedRows(
-    settings,
-    pass1,
-    pass1Errors,
-    () => settings.sensorOrientation,
-    () => settings.bhaConfigs[0]?.motorBendDeg ?? null
-  );
 
   const bhaList = settings.bhaConfigs.length > 0 ? settings.bhaConfigs : legacyBhaConfigsFromSettings(settings);
   const sortedBhas = sortBHAsByStartRow(bhaList, pass1);
@@ -1014,9 +1021,6 @@ export async function processRows(settings: AppSettings, rows: RawRow[]): Promis
 
   const pass2 = buildPreparedRows(settings, rows, bitLeadBootstrap);
   classifyRigStates(pass2);
-  for (let i = 0; i < pass2.length; i += 1) {
-    pass2[i].sidetrackId = pass1[i].sidetrackId;
-  }
 
   const bhaByRowIdx: (BHAWithStartRow | undefined)[] = [];
   for (let i = 0; i < pass2.length; i += 1) {

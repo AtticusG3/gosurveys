@@ -19,6 +19,7 @@ $Services = @(
     Name = "rpc"
     DisplayName = "Wellbore RPC"
     Port = 9280
+    StartupTimeoutMs = 45000
     WorkingDir = $RepoRoot
     Launch = 'go run ./cmd/wellbore-survey-rpc -listen 127.0.0.1:9280'
   },
@@ -26,6 +27,7 @@ $Services = @(
     Name = "bridge"
     DisplayName = "HTTP Bridge"
     Port = 9380
+    StartupTimeoutMs = 45000
     WorkingDir = $BridgeRoot
     # Single-quoted RHS avoids embedded " in -Command (breaks Start-Process argument parsing).
     Launch = '$env:WBS_RPC_TARGET=''127.0.0.1:9280''; $env:WBS_BRIDGE_LISTEN=''127.0.0.1:9380''; go run ./cmd/bridge'
@@ -34,6 +36,7 @@ $Services = @(
     Name = "tauri"
     DisplayName = "Tauri Dev"
     Port = 1420
+    StartupTimeoutMs = 180000
     WorkingDir = $AppRoot
     Launch = 'npm run tauri dev'
   }
@@ -65,8 +68,25 @@ function Save-State([hashtable]$state) {
 }
 
 function Get-PortPids([int]$Port) {
-  $lines = & netstat -ano -p tcp | Select-String -Pattern "LISTENING"
   $results = New-Object System.Collections.Generic.HashSet[int]
+
+  # Prefer native PowerShell TCP query because it reliably reports IPv4 and IPv6 listeners.
+  try {
+    $connections = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop
+    foreach ($connection in $connections) {
+      $ownerProcessId = [int]$connection.OwningProcess
+      if ($ownerProcessId -gt 0) {
+        [void]$results.Add($ownerProcessId)
+      }
+    }
+    if ($results.Count -gt 0) {
+      return @($results)
+    }
+  } catch {
+    # Fall through to netstat parsing for environments where Get-NetTCPConnection is unavailable.
+  }
+
+  $lines = & netstat -ano -p tcp | Select-String -Pattern "LISTENING"
 
   foreach ($line in $lines) {
     $parts = ($line.ToString() -replace "\s+", " ").Trim().Split(" ")
@@ -169,6 +189,7 @@ function Start-ServiceByDefinition([hashtable]$Service, [hashtable]$State, [swit
   $name = $Service.Name
   $display = $Service.DisplayName
   $port = [int]$Service.Port
+  $startupTimeoutMs = if ($Service.ContainsKey("StartupTimeoutMs")) { [int]$Service.StartupTimeoutMs } else { 45000 }
   $cwd = $Service.WorkingDir
   $launch = $Service.Launch
 
@@ -200,10 +221,10 @@ function Start-ServiceByDefinition([hashtable]$Service, [hashtable]$State, [swit
     throw ("Failed to start {0}" -f $name)
   }
 
-  $ready = Wait-ForPort -Port $port -TimeoutMs 45000
+  $ready = Wait-ForPort -Port $port -TimeoutMs $startupTimeoutMs
   if (-not $ready) {
     Kill-Pid -ProcessId $proc.Id -Reason "$name start_timeout"
-    throw ("{0} did not bind port {1} within timeout. See logs: {2}, {3}" -f $display, $port, $stdoutLog, $stderrLog)
+    throw ("{0} did not bind port {1} within timeout ({2} ms). See logs: {3}, {4}" -f $display, $port, $startupTimeoutMs, $stdoutLog, $stderrLog)
   }
 
   $boundPids = Get-PortPids -Port $port
