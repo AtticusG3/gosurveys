@@ -49,3 +49,10 @@ target/
 
 # Local large data file
 MR127L - 30s PasonData.csv
+
+# Local agent tooling and workspace metadata
+.claude/
+.cursor/
+.gstack/
+AGENTS.md
+CLAUDE.md
