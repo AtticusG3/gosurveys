@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-// Regression: browser Vite dev must not register Tauri event listeners without __TAURI_INTERNALS__
-// (otherwise console: Cannot read properties of undefined (reading 'transformCallback')).
-// Found by /qa on 2026-03-28
-
 function hasNativeTauriInternals(obj: object): boolean {
   return "__TAURI_INTERNALS__" in obj;
 }

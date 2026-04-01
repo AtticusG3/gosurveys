@@ -237,7 +237,7 @@ export async function ingestCsvFile(
   const parseStartedMs = performance.now();
   db.run("BEGIN TRANSACTION");
   try {
-    await parseCsvTextWithRaw(csvText, settings.csvMapping, settings.csvSentinels, async (pr) => {
+    await parseCsvTextWithRaw(csvText, settings.csvMapping, settings.csvSentinels, (pr) => {
     const srcId = randomId("src");
     insertSourceStmt.run([srcId, sessionId, pr.rowIndex + 1, "csv", "", now]);
 
@@ -345,7 +345,7 @@ export async function ingestCsvChunks(
   const parseStartedMs = performance.now();
   db.run("BEGIN TRANSACTION");
   try {
-    await parseCsvChunksWithRaw(chunks, settings.csvMapping, settings.csvSentinels, async (pr) => {
+    await parseCsvChunksWithRaw(chunks, settings.csvMapping, settings.csvSentinels, (pr) => {
     rowsRead += 1;
     const srcId = randomId("src");
     insertSourceStmt.run([srcId, sessionId, pr.rowIndex + 1, "csv", "", now]);

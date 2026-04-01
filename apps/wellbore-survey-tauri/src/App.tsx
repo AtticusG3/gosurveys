@@ -546,7 +546,6 @@ export default function App(): JSX.Element {
 
   const handleLoadCsv = async (): Promise<void> => {
     try {
-      // Use the browser file input in all modes so CSV can be streamed in chunks.
       csvFileInputRef.current?.click();
     } catch (err) {
       pushError(`load_csv_failed ${String(err)}`);
