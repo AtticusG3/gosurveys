@@ -39,10 +39,6 @@ func computeMetricDeltas(baseline, candidate types.ScoreMetrics) types.ScoreMetr
 }
 
 func computeSliceComparisons(baselineSlices, candidateSlices []types.SliceMetric) []types.SliceComparison {
-	baseMap := make(map[string]types.SliceMetric, len(baselineSlices))
-	for _, s := range baselineSlices {
-		baseMap[s.SliceName] = s
-	}
 	candMap := make(map[string]types.SliceMetric, len(candidateSlices))
 	for _, s := range candidateSlices {
 		candMap[s.SliceName] = s
@@ -61,7 +57,6 @@ func computeSliceComparisons(baselineSlices, candidateSlices []types.SliceMetric
 			Improvement:      bs.MeanPositionalErrorM - cs.MeanPositionalErrorM,
 		})
 	}
-
 	for _, cs := range candidateSlices {
 		if seen[cs.SliceName] {
 			continue
@@ -101,14 +96,14 @@ func FormatSummary(report types.ComparisonReport) string {
 
 	d := report.MetricDeltas
 	fmt.Fprintf(&b, "Metric Deltas:\n")
-	fmt.Fprintf(&b, "  %-30s %+.4f\n", "MeanPositionalErrorM", d.MeanPositionalErrorM)
-	fmt.Fprintf(&b, "  %-30s %+.4f\n", "MeanTVDErrorM", d.MeanTVDErrorM)
-	fmt.Fprintf(&b, "  %-30s %+.4f\n", "MeanIncErrorDeg", d.MeanIncErrorDeg)
-	fmt.Fprintf(&b, "  %-30s %+.4f\n", "MeanAziErrorDeg", d.MeanAziErrorDeg)
-	fmt.Fprintf(&b, "  %-30s %+.4f\n", "RMSPositionalErrorM", d.RMSPositionalErrorM)
-	fmt.Fprintf(&b, "  %-30s %+.4f\n", "MaxPositionalErrorM", d.MaxPositionalErrorM)
-	fmt.Fprintf(&b, "  %-30s %+.4f\n", "MedianPositionalErrorM", d.MedianPositionalErrorM)
-	fmt.Fprintf(&b, "  %-30s %+.4f\n", "P95PositionalErrorM", d.P95PositionalErrorM)
+	fmt.Fprintf(&b, "  %-24s %+.4f\n", "MeanPositionalErrorM", d.MeanPositionalErrorM)
+	fmt.Fprintf(&b, "  %-24s %+.4f\n", "MeanTVDErrorM", d.MeanTVDErrorM)
+	fmt.Fprintf(&b, "  %-24s %+.4f\n", "MeanIncErrorDeg", d.MeanIncErrorDeg)
+	fmt.Fprintf(&b, "  %-24s %+.4f\n", "MeanAziErrorDeg", d.MeanAziErrorDeg)
+	fmt.Fprintf(&b, "  %-24s %+.4f\n", "RMSPositionalErrorM", d.RMSPositionalErrorM)
+	fmt.Fprintf(&b, "  %-24s %+.4f\n", "MaxPositionalErrorM", d.MaxPositionalErrorM)
+	fmt.Fprintf(&b, "  %-24s %+.4f\n", "MedianPositionalErrorM", d.MedianPositionalErrorM)
+	fmt.Fprintf(&b, "  %-24s %+.4f\n", "P95PositionalErrorM", d.P95PositionalErrorM)
 	b.WriteString("\n")
 
 	if len(report.SliceComparisons) > 0 {
