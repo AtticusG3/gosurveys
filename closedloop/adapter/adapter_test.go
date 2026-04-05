@@ -199,6 +199,33 @@ func TestApplyOverlay_EmptyParams(t *testing.T) {
 	}
 }
 
+func TestRecalcChain(t *testing.T) {
+	a := &ProjectionAdapter{}
+	anchor := &survey.Station{
+		MD: 0, Inc: 0, Azi: 0, TVD: 0, NS: 0, EW: 0,
+	}
+	s1 := &survey.Station{MD: 100, Inc: 5 * math.Pi / 180, Azi: 10 * math.Pi / 180}
+	s2 := &survey.Station{MD: 200, Inc: 10 * math.Pi / 180, Azi: 15 * math.Pi / 180}
+
+	a.RecalcChain(anchor, []*survey.Station{s1, s2}, 0)
+
+	if s1.TVD == 0 && s1.MD != 0 {
+		t.Error("expected RecalcChain to compute non-zero TVD for s1")
+	}
+	if s2.TVD == 0 && s2.MD != 0 {
+		t.Error("expected RecalcChain to compute non-zero TVD for s2")
+	}
+}
+
+func TestMinCurv(t *testing.T) {
+	a := &ProjectionAdapter{}
+	seg := a.MinCurv(0, 0, 0, 100, 5*math.Pi/180, 10*math.Pi/180)
+
+	if seg.DeltaMD == 0 {
+		t.Error("expected non-zero DeltaMD from MinCurv")
+	}
+}
+
 func TestApplyOverlay_PartialParams(t *testing.T) {
 	a := &ProjectionAdapter{}
 	snap := types.ProjectionSnapshot{

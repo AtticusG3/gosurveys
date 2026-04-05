@@ -171,6 +171,35 @@ func TestEvaluateForPromotion_NoScore(t *testing.T) {
 	}
 }
 
+func TestEvaluateForPromotion_GuardrailFailWithMultipleFailures(t *testing.T) {
+	candidate := types.CandidateRecord{
+		Score: types.ScoreResult{
+			RunID:        "run-1",
+			OverallScore: 30,
+			MatchCount:   20,
+		},
+		BaselineScore: &types.ScoreResult{
+			RunID:        "baseline",
+			OverallScore: 50,
+			MatchCount:   20,
+		},
+	}
+	guardrails := types.GuardrailCheck{
+		Passed:                false,
+		Failures:              []string{"mean error too high", "P95 error too high"},
+		MinRequiredMatchCount: 10,
+	}
+
+	decision := EvaluateForPromotion(candidate, guardrails)
+
+	if decision.Allowed {
+		t.Error("expected promotion not allowed with multiple guardrail failures")
+	}
+	if len(decision.Reasons) < 3 {
+		t.Errorf("expected at least 3 reasons (1 guardrails + 2 failures), got %d", len(decision.Reasons))
+	}
+}
+
 func TestEvaluateForPromotion_NoBaseline(t *testing.T) {
 	candidate := types.CandidateRecord{
 		Score: types.ScoreResult{

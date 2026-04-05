@@ -1,6 +1,7 @@
 package optimizer
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/kevynwatkins/gosurveys/closedloop/types"
@@ -161,6 +162,73 @@ func TestRandomSearch_NoBounds(t *testing.T) {
 	_, err := rs.Run(nil, dummyEval(50), 10)
 	if err == nil {
 		t.Error("expected error with no bounds")
+	}
+}
+
+func TestStepsForBound_ZeroStep(t *testing.T) {
+	b := types.ParameterBound{Name: "x", Min: 0.5, Max: 1.5, Step: 0}
+	steps := stepsForBound(b)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 step with Step=0, got %d", len(steps))
+	}
+	if steps[0] != b.Min {
+		t.Errorf("expected step value=%f (Min), got %f", b.Min, steps[0])
+	}
+}
+
+func TestStepsForBound_NegativeStep(t *testing.T) {
+	b := types.ParameterBound{Name: "x", Min: 0.5, Max: 1.5, Step: -0.1}
+	steps := stepsForBound(b)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 step with negative step, got %d", len(steps))
+	}
+	if steps[0] != b.Min {
+		t.Errorf("expected step value=%f (Min), got %f", b.Min, steps[0])
+	}
+}
+
+func TestRandomSearch_EvalError(t *testing.T) {
+	rs := &RandomSearch{Seed: 1}
+	bounds := []types.ParameterBound{
+		{Name: "a", Min: 0, Max: 1, Step: 0.5},
+	}
+	errEval := func(cfg types.OverlayConfig) (types.ScoreResult, error) {
+		return types.ScoreResult{}, fmt.Errorf("eval error")
+	}
+	_, err := rs.Run(bounds, errEval, 5)
+	if err == nil {
+		t.Error("expected error when eval function fails")
+	}
+}
+
+func TestGridSearch_EvalError(t *testing.T) {
+	gs := &GridSearch{Seed: 1}
+	bounds := []types.ParameterBound{
+		{Name: "a", Min: 0, Max: 0.5, Step: 0.1},
+	}
+	errEval := func(cfg types.OverlayConfig) (types.ScoreResult, error) {
+		return types.ScoreResult{}, fmt.Errorf("eval error")
+	}
+	_, err := gs.Run(bounds, errEval, 5)
+	if err == nil {
+		t.Error("expected error when eval function fails")
+	}
+}
+
+func TestRandomSearch_StepZeroBound(t *testing.T) {
+	rs := &RandomSearch{Seed: 42}
+	bounds := []types.ParameterBound{
+		{Name: "a", Min: 0.5, Max: 1.5, Step: 0},
+	}
+	results, err := rs.Run(bounds, dummyEval(50), 3)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for i, r := range results {
+		v := r.Config.Parameters["a"]
+		if v != 0.5 {
+			t.Errorf("result %d: expected param a=0.5 with Step=0, got %f", i, v)
+		}
 	}
 }
 

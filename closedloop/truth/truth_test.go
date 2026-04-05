@@ -163,3 +163,129 @@ func TestResolve_OnlyFutureTruth(t *testing.T) {
 		t.Errorf("expected TruthMD=100, got %f", matches[0].TruthMD)
 	}
 }
+
+func TestResolve_BestMatch_ExactAmongMultiple(t *testing.T) {
+	r := NewResolver(ResolverConfig{MDToleranceM: 5.0})
+	snap := types.ProjectionSnapshot{
+		TimestampMs: 1000,
+		ProjectedMD: 200,
+		ProjectedTVD: 198, ProjectedNS: 3, ProjectedEW: 1,
+		ProjectedIncDeg: 10, ProjectedAziDeg: 15,
+	}
+	well := types.WellRecord{
+		WellID: "w1",
+		Rows: []types.WellRow{
+			{TimestampMs: 2000, MD: 198, Inc: 9, Azi: 14, TVD: 196, NS: 2.5, EW: 0.8, IsSurvey: true, QualityFlag: "ok"},
+			{TimestampMs: 3000, MD: 200, Inc: 10, Azi: 15, TVD: 199, NS: 3.1, EW: 1.1, IsSurvey: true, QualityFlag: "ok"},
+			{TimestampMs: 4000, MD: 203, Inc: 11, Azi: 16, TVD: 201, NS: 3.5, EW: 1.3, IsSurvey: true, QualityFlag: "ok"},
+		},
+	}
+
+	matches := r.Resolve([]types.ProjectionSnapshot{snap}, well)
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 match, got %d", len(matches))
+	}
+	if matches[0].MatchQuality != "exact" {
+		t.Errorf("expected quality=exact when exact MD match exists among multiple candidates, got %q", matches[0].MatchQuality)
+	}
+	if matches[0].TruthMD != 200 {
+		t.Errorf("expected TruthMD=200, got %f", matches[0].TruthMD)
+	}
+}
+
+func TestResolve_BestMatch_Interpolated(t *testing.T) {
+	r := NewResolver(ResolverConfig{MDToleranceM: 5.0})
+	snap := types.ProjectionSnapshot{
+		TimestampMs: 1000,
+		ProjectedMD: 202,
+		ProjectedTVD: 200, ProjectedNS: 3, ProjectedEW: 1,
+		ProjectedIncDeg: 10, ProjectedAziDeg: 15,
+	}
+	well := types.WellRecord{
+		WellID: "w1",
+		Rows: []types.WellRow{
+			{TimestampMs: 2000, MD: 200, Inc: 10, Azi: 15, TVD: 198, NS: 3.0, EW: 1.0, IsSurvey: true, QualityFlag: "ok"},
+			{TimestampMs: 3000, MD: 204, Inc: 11, Azi: 16, TVD: 202, NS: 3.4, EW: 1.4, IsSurvey: true, QualityFlag: "ok"},
+		},
+	}
+
+	matches := r.Resolve([]types.ProjectionSnapshot{snap}, well)
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 match, got %d", len(matches))
+	}
+	if matches[0].MatchQuality != "interpolated" {
+		t.Errorf("expected quality=interpolated when projected MD is bracketed, got %q", matches[0].MatchQuality)
+	}
+	if matches[0].TruthMD != 202 {
+		t.Errorf("expected interpolated TruthMD=202, got %f", matches[0].TruthMD)
+	}
+	if matches[0].MDDelta != 0 {
+		t.Errorf("expected MDDelta=0 for interpolated, got %f", matches[0].MDDelta)
+	}
+	expectedTVD := 198.0 + 0.5*(202.0-198.0)
+	if math.Abs(matches[0].TruthTVD-expectedTVD) > 0.01 {
+		t.Errorf("expected interpolated TVD=%.2f, got %.2f", expectedTVD, matches[0].TruthTVD)
+	}
+}
+
+func TestResolve_BestMatch_NearestFallback(t *testing.T) {
+	r := NewResolver(ResolverConfig{MDToleranceM: 5.0})
+	snap := types.ProjectionSnapshot{
+		TimestampMs: 1000,
+		ProjectedMD: 200,
+		ProjectedTVD: 198, ProjectedNS: 3, ProjectedEW: 1,
+		ProjectedIncDeg: 10, ProjectedAziDeg: 15,
+	}
+	well := types.WellRecord{
+		WellID: "w1",
+		Rows: []types.WellRow{
+			{TimestampMs: 2000, MD: 202, Inc: 10, Azi: 15, TVD: 200, NS: 3.1, EW: 1.1, IsSurvey: true, QualityFlag: "ok"},
+			{TimestampMs: 3000, MD: 204, Inc: 11, Azi: 16, TVD: 202, NS: 3.3, EW: 1.3, IsSurvey: true, QualityFlag: "ok"},
+		},
+	}
+
+	matches := r.Resolve([]types.ProjectionSnapshot{snap}, well)
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 match, got %d", len(matches))
+	}
+	if matches[0].MatchQuality != "nearest" {
+		t.Errorf("expected quality=nearest for one-sided fallback, got %q", matches[0].MatchQuality)
+	}
+	if matches[0].TruthMD != 202 {
+		t.Errorf("expected nearest TruthMD=202, got %f", matches[0].TruthMD)
+	}
+}
+
+func TestResolve_MultipleSnapshots(t *testing.T) {
+	r := NewResolver(ResolverConfig{MDToleranceM: 5.0})
+	snaps := makeTestSnapshots()
+	well := makeTestWellForTruth()
+
+	matches := r.Resolve(snaps, well)
+	if len(matches) == 0 {
+		t.Fatal("expected matches for multiple snapshots")
+	}
+	for _, m := range matches {
+		if m.MatchQuality == "" {
+			t.Error("expected non-empty match quality")
+		}
+	}
+}
+
+func TestResolve_ZeroTolerance_DefaultsTo5(t *testing.T) {
+	r := NewResolver(ResolverConfig{MDToleranceM: 0})
+	snap := types.ProjectionSnapshot{
+		TimestampMs: 1000,
+		ProjectedMD: 252,
+	}
+	well := types.WellRecord{
+		WellID: "w1",
+		Rows: []types.WellRow{
+			{TimestampMs: 2000, MD: 250, Inc: 10, Azi: 15, TVD: 248, NS: 4, EW: 1.5, IsSurvey: true, QualityFlag: "ok"},
+		},
+	}
+	matches := r.Resolve([]types.ProjectionSnapshot{snap}, well)
+	if len(matches) != 1 {
+		t.Fatalf("expected 1 match with default tolerance, got %d", len(matches))
+	}
+}

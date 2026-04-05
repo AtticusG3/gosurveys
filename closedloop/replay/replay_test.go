@@ -180,6 +180,53 @@ func TestReplay_WithOverlay(t *testing.T) {
 	}
 }
 
+func TestReplay_BitDepthBelowLastSurvey(t *testing.T) {
+	well := types.WellRecord{
+		WellID: "well-bit-below",
+		Rows: []types.WellRow{
+			{TimestampMs: 1000, MD: 0, Inc: 0, Azi: 0, TVD: 0, NS: 0, EW: 0, BitDepthM: 0, HoleDepthM: 0, IsSurvey: true, QualityFlag: "ok"},
+			{TimestampMs: 2000, MD: 100, Inc: 5, Azi: 10, TVD: 99, NS: 1, EW: 0, BitDepthM: 100, HoleDepthM: 100, IsSurvey: true, QualityFlag: "ok"},
+			{TimestampMs: 3000, MD: 80, Inc: 5, Azi: 10, TVD: 79, NS: 0.5, EW: 0, BitDepthM: 80, HoleDepthM: 80, IsSurvey: false, QualityFlag: "ok"},
+			{TimestampMs: 4000, MD: 100, Inc: 5, Azi: 10, TVD: 99, NS: 1, EW: 0, BitDepthM: 100, HoleDepthM: 100, IsSurvey: false, QualityFlag: "ok"},
+		},
+	}
+
+	h := NewHarness(HarnessConfig{})
+	manifest := types.DatasetManifest{ID: "ds-bit-below"}
+	result := h.Run(manifest, []types.WellRecord{well})
+
+	for _, wr := range result.WellResults {
+		for _, snap := range wr.Snapshots {
+			if snap.ProjectedMD <= 100 {
+				t.Errorf("should not project when bit depth <= last survey MD, got projected MD=%f", snap.ProjectedMD)
+			}
+		}
+	}
+}
+
+func TestReplay_SuspectRowsSkipped(t *testing.T) {
+	well := types.WellRecord{
+		WellID: "well-suspect",
+		Rows: []types.WellRow{
+			{TimestampMs: 1000, MD: 0, Inc: 0, Azi: 0, TVD: 0, NS: 0, EW: 0, BitDepthM: 0, HoleDepthM: 0, IsSurvey: true, QualityFlag: "ok"},
+			{TimestampMs: 2000, MD: 100, Inc: 5, Azi: 10, TVD: 99, NS: 1, EW: 0, BitDepthM: 100, HoleDepthM: 100, IsSurvey: true, QualityFlag: "suspect"},
+			{TimestampMs: 3000, MD: 150, Inc: 5, Azi: 10, TVD: 149, NS: 2, EW: 0, BitDepthM: 150, HoleDepthM: 150, IsSurvey: false, QualityFlag: "ok"},
+		},
+	}
+
+	h := NewHarness(HarnessConfig{})
+	manifest := types.DatasetManifest{ID: "ds-suspect"}
+	result := h.Run(manifest, []types.WellRecord{well})
+
+	for _, wr := range result.WellResults {
+		for _, snap := range wr.Snapshots {
+			if snap.FromMD == 100 {
+				t.Errorf("suspect survey at MD=100 should not be used as projection base")
+			}
+		}
+	}
+}
+
 func TestReplay_ExcludedRowsSkipped(t *testing.T) {
 	well := types.WellRecord{
 		WellID: "well-excluded",

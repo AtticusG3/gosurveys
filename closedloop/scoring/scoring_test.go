@@ -258,6 +258,94 @@ func TestScore_SingleMatch(t *testing.T) {
 	}
 }
 
+func TestScore_AllGuardrailsPass(t *testing.T) {
+	matches := makeZeroErrorMatches(20)
+	cfg := Config{
+		Guardrails: types.GuardrailCheck{
+			MaxAllowedMeanErrorM:  100,
+			MaxAllowedP95ErrorM:   100,
+			MaxAllowedTailRiskM:   100,
+			MinRequiredMatchCount: 5,
+		},
+		ThresholdM: 15.0,
+	}
+	result := Score(matches, "ds", "cfg", "run", cfg)
+
+	if !result.Guardrails.Passed {
+		t.Errorf("expected all guardrails to pass, failures: %v", result.Guardrails.Failures)
+	}
+	if len(result.Guardrails.Failures) != 0 {
+		t.Errorf("expected no failures, got %v", result.Guardrails.Failures)
+	}
+}
+
+func TestScore_CompositeScore_ClampedAt100(t *testing.T) {
+	matches := makeZeroErrorMatches(20)
+	cfg := DefaultConfig()
+	result := Score(matches, "ds", "cfg", "run", cfg)
+
+	if result.OverallScore > 100 {
+		t.Errorf("score should be clamped at 100, got %f", result.OverallScore)
+	}
+	if !almostEqual(result.OverallScore, 100, 0.01) {
+		t.Errorf("zero error matches should produce score=100, got %f", result.OverallScore)
+	}
+}
+
+func TestScore_CompositeScore_ModerateErrors(t *testing.T) {
+	matches := makeKnownErrorMatches()
+	cfg := Config{
+		Guardrails: types.GuardrailCheck{
+			MaxAllowedMeanErrorM:  100,
+			MaxAllowedP95ErrorM:   100,
+			MaxAllowedTailRiskM:   100,
+			MinRequiredMatchCount: 1,
+		},
+		ThresholdM: 15.0,
+	}
+	result := Score(matches, "ds", "cfg", "run", cfg)
+
+	if result.OverallScore <= 0 || result.OverallScore >= 100 {
+		t.Errorf("moderate errors should produce score between 0 and 100, got %f", result.OverallScore)
+	}
+}
+
+func TestScore_GuardrailFail_P95Error(t *testing.T) {
+	matches := makeKnownErrorMatches()
+	cfg := Config{
+		Guardrails: types.GuardrailCheck{
+			MaxAllowedMeanErrorM:  100,
+			MaxAllowedP95ErrorM:   0.001,
+			MaxAllowedTailRiskM:   100,
+			MinRequiredMatchCount: 1,
+		},
+		ThresholdM: 15.0,
+	}
+	result := Score(matches, "ds", "cfg", "run", cfg)
+
+	if result.Guardrails.Passed {
+		t.Error("guardrails should fail when P95 threshold is very low")
+	}
+}
+
+func TestScore_GuardrailFail_TailRisk(t *testing.T) {
+	matches := makeKnownErrorMatches()
+	cfg := Config{
+		Guardrails: types.GuardrailCheck{
+			MaxAllowedMeanErrorM:  100,
+			MaxAllowedP95ErrorM:   100,
+			MaxAllowedTailRiskM:   0.001,
+			MinRequiredMatchCount: 1,
+		},
+		ThresholdM: 15.0,
+	}
+	result := Score(matches, "ds", "cfg", "run", cfg)
+
+	if result.Guardrails.Passed {
+		t.Error("guardrails should fail when tail risk threshold is very low")
+	}
+}
+
 func TestPercentile(t *testing.T) {
 	sorted := []float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 

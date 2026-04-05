@@ -217,6 +217,13 @@ func TestApply_ZeroCorrection(t *testing.T) {
 	}
 }
 
+func TestLinearResidualModel_ID(t *testing.T) {
+	m := NewLinearResidualModel("test-id-123", 1.0)
+	if m.ID() != "test-id-123" {
+		t.Errorf("expected ID=test-id-123, got %s", m.ID())
+	}
+}
+
 func TestDisabledModelReturnsZero(t *testing.T) {
 	nm := NewNullModel("null")
 	if nm.Enabled() {

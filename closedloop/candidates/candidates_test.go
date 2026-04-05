@@ -205,6 +205,19 @@ func TestThreadSafety(t *testing.T) {
 	wg.Wait()
 }
 
+func TestUpdateStatus_UnknownStatus(t *testing.T) {
+	reg := NewRegistry()
+	_ = reg.Register(types.CandidateRecord{
+		ID:        "c1",
+		Status:    types.PromotionStatus("unknown_status"),
+		CreatedAt: time.Now(),
+	})
+	err := reg.UpdateStatus("c1", types.StatusDraft)
+	if err == nil {
+		t.Error("expected error for unknown source status")
+	}
+}
+
 func TestValidTransitionPaths(t *testing.T) {
 	tests := []struct {
 		from    types.PromotionStatus
