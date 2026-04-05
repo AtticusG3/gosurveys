@@ -279,6 +279,95 @@ describe("closedloop API client", () => {
     const { fetchClosedLoopStatus } = await api();
     await expect(fetchClosedLoopStatus(BRIDGE)).rejects.toThrow("closedloop_http_500");
   });
+
+  it("listDatasets returns array", async () => {
+    const payload: DatasetManifest[] = [
+      {
+        id: "ds-1",
+        name: "Well A",
+        description: "test",
+        wellCount: 2,
+        rowCount: 100,
+        createdAt: "2025-01-01T00:00:00Z",
+        version: "v1",
+        qualityStats: { totalRows: 100, validRows: 95, excludedRows: 5, nullSentinel: 0 },
+      },
+    ];
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => payload });
+
+    const { listDatasets } = await api();
+    const result = await listDatasets(BRIDGE);
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe("ds-1");
+    expect(mockFetch.mock.calls[0][0]).toBe(`${BRIDGE}/api/closedloop/datasets`);
+  });
+
+  it("runReplay calls correct endpoint with datasetId", async () => {
+    const payload = { datasetId: "ds-1", wellResults: [], totalSnaps: 0 };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => payload });
+
+    const { runReplay } = await api();
+    const result = await runReplay(BRIDGE, "ds-1");
+    expect(result.datasetId).toBe("ds-1");
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe(`${BRIDGE}/api/closedloop/replay`);
+    expect(init.method).toBe("POST");
+    const body = JSON.parse(init.body as string);
+    expect(body.datasetId).toBe("ds-1");
+  });
+
+  it("runReplay forwards optional overlayConfigId", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ datasetId: "ds-1", wellResults: [], totalSnaps: 0 }),
+    });
+
+    const { runReplay } = await api();
+    await runReplay(BRIDGE, "ds-1", "overlay-99");
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(body.overlayConfigId).toBe("overlay-99");
+  });
+
+  it("runOptimization sends strategy and maxIterations", async () => {
+    const payload = {
+      runId: "run-1",
+      status: "completed",
+      bestCandidate: makeCandidate(),
+    };
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => payload });
+
+    const { runOptimization } = await api();
+    const result = await runOptimization(BRIDGE, "ds-5", "random", 50);
+    expect(result.runId).toBe("run-1");
+    expect(result.status).toBe("completed");
+    const [url, init] = mockFetch.mock.calls[0];
+    expect(url).toBe(`${BRIDGE}/api/closedloop/optimize`);
+    const body = JSON.parse(init.body as string);
+    expect(body.datasetId).toBe("ds-5");
+    expect(body.strategy).toBe("random");
+    expect(body.maxIterations).toBe(50);
+  });
+
+  it("runOptimization with grid strategy", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ runId: "run-2", status: "completed", bestCandidate: null }),
+    });
+
+    const { runOptimization } = await api();
+    const result = await runOptimization(BRIDGE, "ds-3", "grid", 10);
+    expect(result.status).toBe("completed");
+    expect(result.bestCandidate).toBeNull();
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(body.strategy).toBe("grid");
+  });
+
+  it("throws on non-ok POST response", async () => {
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 400 });
+
+    const { generateSyntheticDataset } = await api();
+    await expect(generateSyntheticDataset(BRIDGE)).rejects.toThrow("closedloop_http_400");
+  });
 });
 
 // ---------------------------------------------------------------------------
