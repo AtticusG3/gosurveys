@@ -19,11 +19,12 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { StatusPanel } from "./components/StatusPanel";
 import { SidetrackLineageDiagram } from "./components/SidetrackLineageDiagram";
 import { BlockingOverlay, HeaderWorkBadge } from "./components/WorkIndicator";
+import { ClosedLoopPage } from "./closedloop/ClosedLoopPage";
 import { loadSettings, saveSettings } from "./settings/store";
 import type { AppSettings, ComputedRow, WitsRecord } from "./data/types";
 import { buildWitsMergePolicy, WitsFrameMergeCache } from "./data/witsMerge";
 
-type TabId = "main" | "projections" | "settings" | "help";
+type TabId = "main" | "projections" | "settings" | "help" | "closedloop";
 
 async function* streamToAsyncTextChunks(stream: ReadableStream<string>): AsyncGenerator<string, void, undefined> {
   const reader = stream.getReader();
@@ -642,6 +643,9 @@ export default function App(): JSX.Element {
         <button className={activeTab === "settings" ? "tab active" : "tab"} onClick={() => setActiveTab("settings")}>
           Settings
         </button>
+        <button className={activeTab === "closedloop" ? "tab active" : "tab"} onClick={() => setActiveTab("closedloop")}>
+          Projection Optimisation
+        </button>
         <button className={activeTab === "help" ? "tab active" : "tab"} onClick={() => setActiveTab("help")}>
           Help
         </button>
@@ -757,6 +761,10 @@ export default function App(): JSX.Element {
 
       {activeTab === "settings" && (
         <SettingsPanel value={settings} onChange={setSettings} />
+      )}
+
+      {activeTab === "closedloop" && (
+        <ClosedLoopPage bridgeUrl={settings.bridgeUrl ?? "http://127.0.0.1:9380"} />
       )}
 
       {activeTab === "help" && (
