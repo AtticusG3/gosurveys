@@ -44,3 +44,12 @@ Tauri requires: `libwebkit2gtk-4.1-dev`, `libjavascriptcoregtk-4.1-dev`, `libsou
 ### Rust toolchain note
 
 The default Rust may be too old for Tauri's dependencies (e.g. `time-macros` requires edition2024). Run `rustup default stable` to ensure the latest stable toolchain is active.
+
+### Closed-loop optimisation subsystem
+
+The `closedloop/` directory contains an offline optimization subsystem for projection logic. It is isolated from the production survey engine. See `docs/developer/closedloop.md` for full architecture and API docs.
+
+- **Go packages** (`closedloop/`): types, adapter, replay, truth, scoring, optimizer, candidates, promotion, residuals, reports
+- **Bridge endpoints**: `/api/closedloop/*` (registered in `bridge-go/cmd/bridge/closedloop.go`)
+- **UI**: "Projection Optimisation" tab in the React frontend (`src/closedloop/ClosedLoopPage.tsx`)
+- **Tests**: `go test ./closedloop/...` (Go) and `npm test` includes `closedloop.test.ts` (TypeScript)
