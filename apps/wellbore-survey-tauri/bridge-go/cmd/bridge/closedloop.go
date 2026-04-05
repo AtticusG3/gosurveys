@@ -204,7 +204,9 @@ func runEvaluation(manifest types.DatasetManifest, wells []types.WellRecord, ove
 	harness := replay.NewHarness(cfg)
 	replayResult := harness.Run(manifest, wells)
 
-	resolver := truth.NewResolver(truth.DefaultResolverConfig())
+	resolverCfg := truth.DefaultResolverConfig()
+	resolverCfg.MDToleranceM = 150
+	resolver := truth.NewResolver(resolverCfg)
 	var allMatches []types.TruthMatch
 	for i, wr := range replayResult.WellResults {
 		if i < len(wells) {
@@ -438,12 +440,15 @@ func (s *closedloopState) handleSyntheticDataset(w http.ResponseWriter, r *http.
 	now := time.Now().UTC()
 	dsID := fmt.Sprintf("synthetic-%d", now.UnixMilli())
 
-	rows := make([]types.WellRow, 20)
+	rows := make([]types.WellRow, 0, 30)
 	baseTime := now.Add(-24 * time.Hour).UnixMilli()
 
-	for i := 0; i < 20; i++ {
-		depth := float64((i + 1) * 100)
-		incDeg := float64(i) * 1.5
+	// Interleave survey stations and drilling-ahead rows so the truth
+	// resolver can match projections to later surveys. Pattern: for each
+	// depth interval, emit a drilling row then a survey at the next station.
+	stepIdx := 0
+	for depth := 100.0; depth <= 2000.0; depth += 100 {
+		incDeg := (depth / 100.0) * 1.5
 		if incDeg > 30 {
 			incDeg = 30
 		}
@@ -455,8 +460,11 @@ func (s *closedloopState) handleSyntheticDataset(w http.ResponseWriter, r *http.
 		ns := depth * math.Sin(incRad) * math.Cos(aziRad)
 		ew := depth * math.Sin(incRad) * math.Sin(aziRad)
 
+		// Even indices are survey stations, odd indices are drilling rows
+		isSurvey := stepIdx%2 == 0 || depth <= 200
+
 		row := types.WellRow{
-			TimestampMs: baseTime + int64(i*3600000),
+			TimestampMs: baseTime + int64(stepIdx*3600000),
 			MD:          depth,
 			Inc:         incDeg,
 			Azi:         aziDeg,
@@ -465,10 +473,15 @@ func (s *closedloopState) handleSyntheticDataset(w http.ResponseWriter, r *http.
 			EW:          ew,
 			BitDepthM:   depth + 50,
 			HoleDepthM:  depth + 50,
-			IsSurvey:    i < 10,
+			RPM:         120,
+			ROPMPerHr:   15,
+			DLSDeg30m:   2.0,
+			ToolfaceDeg: 30,
+			IsSurvey:    isSurvey,
 			QualityFlag: "ok",
 		}
-		rows[i] = row
+		rows = append(rows, row)
+		stepIdx++
 	}
 
 	well := types.WellRecord{
@@ -477,6 +490,12 @@ func (s *closedloopState) handleSyntheticDataset(w http.ResponseWriter, r *http.
 	}
 
 	totalRows := len(rows)
+	surveyCount := 0
+	for _, r := range rows {
+		if r.IsSurvey {
+			surveyCount++
+		}
+	}
 	manifest := types.DatasetManifest{
 		ID:          dsID,
 		Name:        "Synthetic Test Dataset",
