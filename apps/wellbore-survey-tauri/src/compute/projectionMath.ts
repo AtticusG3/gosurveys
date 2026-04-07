@@ -7,7 +7,7 @@ import { degToRad } from "./units";
 
 const VERT_SIN_I_EPS = Math.sin(degToRad(2));
 
-export interface Vec3 {
+interface Vec3 {
   x: number;
   y: number;
   z: number;
@@ -38,14 +38,14 @@ export function tangentNEDFromIncAzi(incRad: number, aziRad: number): Vec3 {
 }
 
 /** Inc and azi (rad) from unit NED tangent. */
-export function incAziFromTangentNED(t: Vec3): { incRad: number; aziRad: number } {
+function incAziFromTangentNED(t: Vec3): { incRad: number; aziRad: number } {
   const incRad = Math.acos(Math.max(-1, Math.min(1, t.z)));
   const h = Math.hypot(t.x, t.y);
   const aziRad = h < 1e-15 ? 0 : Math.atan2(t.y, t.x);
   return { incRad, aziRad };
 }
 
-export interface ProjectionFrame {
+interface ProjectionFrame {
   t: Vec3;
   h: Vec3;
   c: Vec3;
@@ -110,7 +110,7 @@ export function buildProjectionFrame(incRad: number, aziRad: number): Projection
   return { t, h, c, blendWeight: w, usedFallback };
 }
 
-export function toolfaceDirection(frame: ProjectionFrame, toolfaceRad: number): Vec3 {
+function toolfaceDirection(frame: ProjectionFrame, toolfaceRad: number): Vec3 {
   const co = Math.cos(toolfaceRad);
   const si = Math.sin(toolfaceRad);
   return normalize3(co * frame.h.x + si * frame.c.x, co * frame.h.y + si * frame.c.y, co * frame.h.z + si * frame.c.z);

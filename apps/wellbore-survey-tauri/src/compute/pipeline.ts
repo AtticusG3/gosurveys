@@ -5,6 +5,7 @@ import {
   gammaMdFromSurveyMd,
   legacyBhaConfigsFromSettings,
   parseRowTimeMs,
+  pumpRateTotalLpm,
   resolveSurveyDepthM,
   sortBHAsByStartRow,
   type BHAWithStartRow
@@ -213,20 +214,11 @@ function clamp01(v: number): number {
   return v;
 }
 
-function pumpRateTotal(row: RawRow): number {
-  if (row.pumpRateTotalLpm !== null) return Math.max(0, row.pumpRateTotalLpm);
-  let total = 0;
-  if (row.pumpRate1Lpm !== null) total += Math.max(0, row.pumpRate1Lpm);
-  if (row.pumpRate2Lpm !== null) total += Math.max(0, row.pumpRate2Lpm);
-  if (row.pumpRate3Lpm !== null) total += Math.max(0, row.pumpRate3Lpm);
-  return total;
-}
-
 function classifyRigState(row: RawRow, prev: RawRow | null): RigStateDecision {
   const rpm = row.rpm ?? 0;
   const rop = row.ropMPerHr ?? 0;
   const torque = row.torque ?? 0;
-  const pumpsLpm = pumpRateTotal(row);
+  const pumpsLpm = pumpRateTotalLpm(row);
   const rotating = rpm >= RPM_ROTATING;
   const pumpsOn = pumpsLpm >= PUMP_ON_LPM;
   const ropActive = rop >= ROP_DRILLING_M_PER_HR;
@@ -291,7 +283,7 @@ function classifyRigState(row: RawRow, prev: RawRow | null): RigStateDecision {
   if (onBottom && !moving && !pumpsOn && !rotating) {
     const wasActive =
       prev !== null &&
-      ((prev.rpm ?? 0) >= RPM_ROTATING || (prev.ropMPerHr ?? 0) >= ROP_DRILLING_M_PER_HR || pumpRateTotal(prev) >= PUMP_ON_LPM);
+      ((prev.rpm ?? 0) >= RPM_ROTATING || (prev.ropMPerHr ?? 0) >= ROP_DRILLING_M_PER_HR || pumpRateTotalLpm(prev) >= PUMP_ON_LPM);
     return {
       state: "CONNECTION",
       subState: wasActive ? "CONNECTION_MAKE" : "CONNECTION_BREAK",

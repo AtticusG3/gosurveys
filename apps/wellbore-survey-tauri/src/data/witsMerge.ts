@@ -184,6 +184,8 @@ export class WitsFrameMergeCache {
     return out;
   }
 
+  // Used via ref in App.tsx; static analysis does not see ref.current calls.
+  // fallow-ignore-next-line unused-class-member
   flushAll(): WitsRecord[][] {
     if (this.pending === null) {
       return [];
@@ -193,6 +195,7 @@ export class WitsFrameMergeCache {
     return out;
   }
 
+  // fallow-ignore-next-line unused-class-member
   msUntilDeadline(nowMs: number): number | null {
     if (this.pending === null) {
       return null;

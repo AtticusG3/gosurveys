@@ -6,7 +6,7 @@
 export type IngestSourceType = "csv" | "wits_tcp";
 
 /** One logical import or live connection scope. */
-export interface IngestSession {
+interface IngestSession {
   id: string;
   sourceType: IngestSourceType;
   /** CSV path, or WITS host:port, or opaque label */
@@ -20,7 +20,7 @@ export interface IngestSession {
 }
 
 /** Raw payload before field mapping (one CSV line or one WITS frame batch). */
-export interface SourceRecord {
+interface SourceRecord {
   id: string;
   sessionId: string;
   /** CSV data line index (1-based) or WITS merge group ordinal */
@@ -38,8 +38,6 @@ export const QualityFlag = {
   NEAR_DUPLICATE_COLLAPSED: 1 << 3,
   RESAMPLED_OR_THINNED: 1 << 4
 } as const;
-
-export type QualityFlagName = keyof typeof QualityFlag;
 
 /** One normalised time-domain sample (trajectory / rig-state input). */
 export interface CanonicalTelemetryRow {
@@ -89,7 +87,7 @@ export interface CanonicalTelemetryRow {
  * Survey-oriented view on one or more canonical rows.
  * Depth variants are stored separately; do not collapse operationally.
  */
-export interface SurveyStation {
+interface SurveyStation {
   id: string;
   sessionId: string;
   stationIndex: number;
@@ -115,7 +113,7 @@ export interface SurveyStation {
   provenanceJson: string;
 }
 
-export interface SurveyComponent {
+interface SurveyComponent {
   id: string;
   surveyStationId: string;
   componentIndex: number;
@@ -123,7 +121,7 @@ export interface SurveyComponent {
   role: string | null;
 }
 
-export interface DepthEvent {
+interface DepthEvent {
   id: string;
   sessionId: string;
   canonicalRowId: string | null;
@@ -133,7 +131,7 @@ export interface DepthEvent {
   note: string | null;
 }
 
-export type RejectionStage =
+type RejectionStage =
   | "parse"
   | "sanitise"
   | "validate"
@@ -141,7 +139,7 @@ export type RejectionStage =
   | "filter_irrelevant"
   | "ordering";
 
-export interface RejectedRecord {
+interface RejectedRecord {
   id: string;
   sessionId: string;
   sourceRecordId: string | null;
@@ -152,7 +150,7 @@ export interface RejectedRecord {
   createdAtMs: number;
 }
 
-export interface ValidationIssue {
+interface ValidationIssue {
   id: string;
   sessionId: string;
   canonicalRowId: string | null;
@@ -190,14 +188,14 @@ export interface PipelineInputRow {
   source: "csv" | "wits";
 }
 
-export interface IngestPipelineResult {
+interface IngestPipelineResult {
   session: IngestSession;
   insertedCanonicalRows: number;
   rejectedCount: number;
   surveyStationsInserted: number;
 }
 
-export interface IngestEngineConfig {
+interface IngestEngineConfig {
   /** Bump when filtering or normalisation rules change (reprocessing). */
   ingestRulesVersion: number;
 }

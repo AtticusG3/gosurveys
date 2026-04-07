@@ -42,10 +42,51 @@ $Services = @(
   }
 )
 
+function Escape-SingleQuotedPath([string]$Path) {
+  if ([string]::IsNullOrEmpty($Path)) {
+    return ""
+  }
+  return $Path.Replace("'", "''")
+}
+
 function Ensure-LogDir {
   if (-not (Test-Path -LiteralPath $LogDir)) {
     New-Item -ItemType Directory -Path $LogDir | Out-Null
   }
+}
+
+function ConvertFrom-JsonToHashtable([string]$Raw) {
+  if ([string]::IsNullOrWhiteSpace($Raw)) {
+    return @{}
+  }
+  # Windows PowerShell 5.1: ConvertFrom-Json has no -AsHashtable (added in PowerShell 6+).
+  if ($PSVersionTable.PSVersion.Major -ge 6) {
+    try {
+      return ($Raw | ConvertFrom-Json -AsHashtable -ErrorAction Stop)
+    } catch {
+      return @{}
+    }
+  }
+  try {
+    $root = $Raw | ConvertFrom-Json -ErrorAction Stop
+  } catch {
+    return @{}
+  }
+  if ($null -eq $root) {
+    return @{}
+  }
+  $state = @{}
+  foreach ($prop in $root.PSObject.Properties) {
+    $val = $prop.Value
+    $entry = @{}
+    if ($null -ne $val -and $val -is [PSCustomObject]) {
+      foreach ($p2 in $val.PSObject.Properties) {
+        $entry[$p2.Name] = $p2.Value
+      }
+    }
+    $state[$prop.Name] = $entry
+  }
+  return $state
 }
 
 function Load-State {
@@ -53,41 +94,26 @@ function Load-State {
     return @{}
   }
   try {
-    $raw = Get-Content -LiteralPath $StatePath -Raw
-    if ([string]::IsNullOrWhiteSpace($raw)) {
-      return @{}
-    }
-    return ($raw | ConvertFrom-Json -AsHashtable)
+    $raw = Get-Content -LiteralPath $StatePath -Raw -ErrorAction Stop
+    return (ConvertFrom-JsonToHashtable -Raw $raw)
   } catch {
     return @{}
   }
 }
 
 function Save-State([hashtable]$state) {
-  ($state | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $StatePath -Encoding UTF8
+  if ($null -eq $state -or $state.Count -eq 0) {
+    "{}" | Set-Content -LiteralPath $StatePath -Encoding UTF8
+    return
+  }
+  ($state | ConvertTo-Json -Depth 8) | Set-Content -LiteralPath $StatePath -Encoding UTF8
 }
 
-function Get-PortPids([int]$Port) {
-  $results = New-Object System.Collections.Generic.HashSet[int]
-
-  # Prefer native PowerShell TCP query because it reliably reports IPv4 and IPv6 listeners.
-  try {
-    $connections = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop
-    foreach ($connection in $connections) {
-      $ownerProcessId = [int]$connection.OwningProcess
-      if ($ownerProcessId -gt 0) {
-        [void]$results.Add($ownerProcessId)
-      }
-    }
-    if ($results.Count -gt 0) {
-      return @($results)
-    }
-  } catch {
-    # Fall through to netstat parsing for environments where Get-NetTCPConnection is unavailable.
+function Add-NetstatListenPids([int]$Port, [System.Collections.Generic.HashSet[int]]$Into) {
+  $lines = & netstat.exe -ano -p tcp 2>$null | Select-String -Pattern "LISTENING"
+  if ($null -eq $lines) {
+    return
   }
-
-  $lines = & netstat -ano -p tcp | Select-String -Pattern "LISTENING"
-
   foreach ($line in $lines) {
     $parts = ($line.ToString() -replace "\s+", " ").Trim().Split(" ")
     if ($parts.Length -lt 5) {
@@ -100,11 +126,29 @@ function Get-PortPids([int]$Port) {
       if ($localPort -eq $Port) {
         $parsedProcessId = 0
         if ([int]::TryParse($pidText, [ref]$parsedProcessId)) {
-          [void]$results.Add($parsedProcessId)
+          if ($parsedProcessId -gt 0) {
+            [void]$Into.Add($parsedProcessId)
+          }
         }
       }
     }
   }
+}
+
+function Get-PortPids([int]$Port) {
+  $results = New-Object System.Collections.Generic.HashSet[int]
+
+  # Get-NetTCPConnection: do not use -State Listen as a parameter (can miss 127.0.0.1 listeners on some hosts).
+  $connections = @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue | Where-Object { $_.State -eq "Listen" })
+  foreach ($connection in $connections) {
+    $ownerProcessId = [int]$connection.OwningProcess
+    if ($ownerProcessId -gt 0) {
+      [void]$results.Add($ownerProcessId)
+    }
+  }
+
+  # Always merge netstat: complements CIM (e.g. race, address family, policy).
+  Add-NetstatListenPids -Port $Port -Into $results
 
   return @($results)
 }
@@ -146,7 +190,17 @@ function Kill-Pid([int]$ProcessId, [string]$Reason) {
     return
   }
   try {
-    Stop-Process -Id $ProcessId -Force -ErrorAction Stop
+    $hasTaskKill = $null -ne (Get-Command taskkill.exe -ErrorAction SilentlyContinue)
+    if ($hasTaskKill) {
+      $killProc = Start-Process -FilePath "taskkill.exe" `
+        -ArgumentList @("/PID", [string]$ProcessId, "/T", "/F") `
+        -Wait -PassThru -WindowStyle Hidden -NoNewWindow
+      if ($null -ne $killProc.ExitCode -and $killProc.ExitCode -gt 0 -and $killProc.ExitCode -ne 128) {
+        Write-Host ("[WARN] taskkill exit {0} pid={1} reason={2}" -f $killProc.ExitCode, $ProcessId, $Reason)
+      }
+    } else {
+      Stop-Process -Id $ProcessId -Force -ErrorAction Stop
+    }
     Write-Host ("[KILL] pid={0} reason={1}" -f $ProcessId, $Reason)
   } catch {
     Write-Host ("[WARN] failed to kill pid={0} reason={1}" -f $ProcessId, $Reason)
@@ -157,12 +211,26 @@ function Stop-ServiceByDefinition([hashtable]$Service, [hashtable]$State, [switc
   $name = $Service.Name
   $port = [int]$Service.Port
   $savedPid = 0
-  if ($State.ContainsKey($name) -and $State[$name].ContainsKey("pid")) {
-    $savedPid = [int]$State[$name]["pid"]
+  if ($State.ContainsKey($name)) {
+    $entry = $State[$name]
+    if ($entry -is [hashtable] -and $entry.ContainsKey("portPids")) {
+      foreach ($pp in @($entry["portPids"])) {
+        try {
+          $ppId = [int]$pp
+          if ($ppId -gt 0) {
+            Kill-Pid -ProcessId $ppId -Reason "$name saved_portPid"
+          }
+        } catch {
+        }
+      }
+    }
+    if ($entry -is [hashtable] -and $entry.ContainsKey("pid")) {
+      $savedPid = [int]$entry["pid"]
+    }
   }
 
   if ($savedPid -gt 0) {
-    Kill-Pid -ProcessId $savedPid -Reason "$name saved_pid"
+    Kill-Pid -ProcessId $savedPid -Reason "$name saved_launcher_pid"
   }
 
   $portPids = Get-PortPids -Port $port
@@ -208,14 +276,27 @@ function Start-ServiceByDefinition([hashtable]$Service, [hashtable]$State, [swit
   $stdoutLog = Join-Path $LogDir ("{0}.out.log" -f $name)
   $stderrLog = Join-Path $LogDir ("{0}.err.log" -f $name)
 
-  $command = "Set-Location -LiteralPath '$cwd'; $launch"
-  $proc = Start-Process -FilePath "powershell.exe" `
-    -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", $command) `
-    -WorkingDirectory $cwd `
-    -WindowStyle Hidden `
-    -RedirectStandardOutput $stdoutLog `
-    -RedirectStandardError $stderrLog `
-    -PassThru
+  if ($name -eq "tauri") {
+    # Nested PowerShell + Start-Process stream redirection can break npm/node on Windows (vite
+    # may bind then the tree exits). Run under cmd with shell redirection and clear CI-style env.
+    $comspec = if (-not [string]::IsNullOrWhiteSpace($env:ComSpec)) { $env:ComSpec } else { "$env:SystemRoot\System32\cmd.exe" }
+    $cmdLine = "set `"CI=`" & set `"GITHUB_ACTIONS=`" & cd /d `"$cwd`" & call npm run tauri dev >> `"$stdoutLog`" 2>> `"$stderrLog`""
+    $proc = Start-Process -FilePath $comspec `
+      -ArgumentList @("/c", $cmdLine) `
+      -WorkingDirectory $cwd `
+      -WindowStyle Hidden `
+      -PassThru
+  } else {
+    $cwdEsc = Escape-SingleQuotedPath $cwd
+    $command = "Set-Location -LiteralPath '$cwdEsc'; $launch"
+    $proc = Start-Process -FilePath "powershell.exe" `
+      -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", $command) `
+      -WorkingDirectory $cwd `
+      -WindowStyle Hidden `
+      -RedirectStandardOutput $stdoutLog `
+      -RedirectStandardError $stderrLog `
+      -PassThru
+  }
 
   if (-not $proc -or $proc.Id -le 0) {
     throw ("Failed to start {0}" -f $name)
@@ -227,12 +308,13 @@ function Start-ServiceByDefinition([hashtable]$Service, [hashtable]$State, [swit
     throw ("{0} did not bind port {1} within timeout ({2} ms). See logs: {3}, {4}" -f $display, $port, $startupTimeoutMs, $stdoutLog, $stderrLog)
   }
 
-  $boundPids = Get-PortPids -Port $port
+  $boundPids = @(Get-PortPids -Port $port)
   $boundPidText = if ($boundPids.Count -gt 0) { $boundPids -join "," } else { "unknown" }
-  Write-Host ("[OK] started {0} pid={1} port={2} portPid={3}" -f $name, $proc.Id, $port, $boundPidText)
+  Write-Host ("[OK] started {0} launcherPid={1} port={2} portPid={3}" -f $name, $proc.Id, $port, $boundPidText)
 
   $State[$name] = @{
     pid = $proc.Id
+    portPids = $boundPids
     port = $port
     startedAt = (Get-Date).ToString("o")
     workingDir = $cwd
@@ -246,8 +328,11 @@ function Print-TraceForService([hashtable]$Service, [hashtable]$State) {
   $display = $Service.DisplayName
   $port = [int]$Service.Port
   $savedPid = ""
-  if ($State.ContainsKey($name) -and $State[$name].ContainsKey("pid")) {
-    $savedPid = [string]$State[$name]["pid"]
+  if ($State.ContainsKey($name)) {
+    $entry = $State[$name]
+    if ($entry -is [hashtable] -and $entry.ContainsKey("pid")) {
+      $savedPid = [string]$entry["pid"]
+    }
   }
 
   $portPids = Get-PortPids -Port $port
@@ -289,18 +374,43 @@ function Stop-All([switch]$ForceStop) {
   Write-Host "[DONE] all services stopped in order: tauri -> bridge -> rpc"
 }
 
+function Test-ProcessRunning([int]$ProcessId) {
+  if ($ProcessId -le 0) {
+    return $false
+  }
+  try {
+    $p = Get-Process -Id $ProcessId -ErrorAction Stop
+    return $null -ne $p
+  } catch {
+    return $false
+  }
+}
+
 function Show-Status {
   $state = Load-State
   foreach ($svc in $Services) {
     $portPids = Get-PortPids -Port ([int]$svc.Port)
     $savedPid = ""
-    if ($state.ContainsKey($svc.Name) -and $state[$svc.Name].ContainsKey("pid")) {
-      $savedPid = [string]$state[$svc.Name]["pid"]
+    $savedPidInt = 0
+    if ($state.ContainsKey($svc.Name)) {
+      $entry = $state[$svc.Name]
+      if ($entry -is [hashtable] -and $entry.ContainsKey("pid")) {
+        $savedPid = [string]$entry["pid"]
+        [void][int]::TryParse($savedPid, [ref]$savedPidInt)
+      }
     }
     if ($portPids.Count -gt 0) {
       Write-Host ("[UP]   {0} port={1} portPid={2} savedPid={3}" -f $svc.Name, $svc.Port, ($portPids -join ","), $savedPid)
     } else {
-      Write-Host ("[DOWN] {0} port={1} savedPid={2}" -f $svc.Name, $svc.Port, $savedPid)
+      $hint = ""
+      if ($savedPidInt -gt 0) {
+        if (Test-ProcessRunning -ProcessId $savedPidInt) {
+          $hint = " launcher=yes"
+        } else {
+          $hint = " launcher=no"
+        }
+      }
+      Write-Host ("[DOWN] {0} port={1} savedPid={2}{3}" -f $svc.Name, $svc.Port, $savedPid, $hint)
     }
   }
 }
@@ -314,8 +424,9 @@ function Trace-All {
 
 function Invoke-BuildStep([string]$Label, [string]$WorkingDir, [string]$Command) {
   Write-Host ("[BUILD] {0}" -f $Label)
+  $wdEsc = Escape-SingleQuotedPath $WorkingDir
   $proc = Start-Process -FilePath "powershell.exe" `
-    -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Set-Location -LiteralPath '$WorkingDir'; $Command") `
+    -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "Set-Location -LiteralPath '$wdEsc'; $Command") `
     -WorkingDirectory $WorkingDir `
     -Wait `
     -PassThru

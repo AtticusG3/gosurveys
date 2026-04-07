@@ -13,6 +13,7 @@ This guide is for **contributors**: repository layout, how pieces connect, build
 | `apps/wellbore-survey-tauri/` | Tauri 2 + Vite + React 18 + TypeScript. |
 | `apps/wellbore-survey-tauri/bridge-go/` | Small Go HTTP server translating JSON to RPC (used by the web UI). |
 | `apps/wellbore-survey-tauri/src-tauri/` | Rust: file read, WITS TCP client, commands, events. |
+| `closedloop/` | Offline closed-loop optimisation of projection logic (replay, scoring, candidates, bridge `/api/closedloop/*`). See [closedloop.md](closedloop.md). |
 | `manage-services.ps1` | Windows helper to start/stop RPC, bridge, and Tauri dev. |
 
 Protocol references at repo root ([WITS_PROTOCOL.md](../../WITS_PROTOCOL.md), [TCP_CLIENT.md](../../TCP_CLIENT.md), [TCP_SERVER.md](../../TCP_SERVER.md)) describe wire format; the **Tauri WITS client** is Rust, not Python, but frames must still match.

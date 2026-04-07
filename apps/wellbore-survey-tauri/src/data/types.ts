@@ -1,6 +1,6 @@
 export type Mode = "csv_replay" | "wits_realtime";
 
-export interface AnchorStation {
+interface AnchorStation {
   md: number;
   tvd: number;
   ns: number;
@@ -9,7 +9,7 @@ export interface AnchorStation {
   aziDeg: number;
 }
 
-export interface GeomagneticSettings {
+interface GeomagneticSettings {
   declinationDeg: number;
   gridConvergenceDeg: number;
   latitudeDeg: number;
@@ -21,9 +21,9 @@ export interface GeomagneticSettings {
   sucopGate: SucopGateSettings;
 }
 
-export type SucopGateRolloutMode = "legacy_only" | "advisory" | "authority";
+type SucopGateRolloutMode = "legacy_only" | "advisory" | "authority";
 
-export interface SucopGateSettings {
+interface SucopGateSettings {
   mode: SucopGateRolloutMode;
   enableObservability: number;
   disableObservability: number;
@@ -71,7 +71,7 @@ export interface SensorOrientation {
 /** Tool telemetry mode for survey station depth (replaces a single global flow on/off assumption). */
 export type ToolMode = "flow-on" | "flow-off" | "em";
 
-export type BHAStartMode = "datetime" | "sidetrack";
+type BHAStartMode = "datetime" | "sidetrack";
 
 export interface BHAConfig {
   id: string;
@@ -127,10 +127,10 @@ export interface SurveyDepthSettings {
 }
 
 /** g = 1g, mps2 = m/s^2, milli-g = MWD convention 1000 = 1g */
-export type GravInputUnit = "g" | "mps2" | "milli-g";
-export type MagInputUnit = "gauss" | "uT" | "nT";
+type GravInputUnit = "g" | "mps2" | "milli-g";
+type MagInputUnit = "gauss" | "uT" | "nT";
 
-export interface QcSettings {
+interface QcSettings {
   /** Gravity tolerance in milli-g (1000 = 1g). */
   gravToleranceMg: number;
   magToleranceNt: number;
@@ -152,7 +152,7 @@ export interface WitsMergeFieldRule {
   maxWaitSec: number;
 }
 
-export interface WitsMergeSettings {
+interface WitsMergeSettings {
   /** Hard timeout for flushing incomplete merged groups. */
   flushTimeoutSec: number;
   /** Safety valve to avoid unbounded group growth. */
@@ -215,7 +215,7 @@ export interface RawRow {
   source: "csv" | "wits";
 }
 
-export type RigState =
+type RigState =
   | "DRILLING"
   | "TRIPPING"
   | "CIRCULATING"
@@ -223,7 +223,7 @@ export type RigState =
   | "CONNECTION"
   | "OTHER";
 
-export type RigSubState =
+type RigSubState =
   | "ROTARY_DRILLING"
   | "SLIDE_DRILLING"
   | "BACKREAMING"

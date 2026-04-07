@@ -345,6 +345,9 @@ func main() {
 	mux.HandleFunc("/api/mwd-batch", s.mwdBatch)
 	mux.HandleFunc("/api/recalc-chain", s.recalcChain)
 
+	clState := newClosedloopState()
+	registerClosedLoopHandlers(mux, clState)
+
 	if embedded {
 		log.Printf("wellbore-survey-bridge listening on %s (embedded mode)", listenAddr)
 	} else {

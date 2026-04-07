@@ -7,7 +7,7 @@ import type { ComputedRow } from "../data/types";
 import { parseRowTimeMs } from "./bhaSurvey";
 import { degToRad, radToDeg } from "./units";
 
-export type QualityFlag = "GOOD" | "USABLE" | "DEGRADED" | "STALE" | "INVALID" | "MISSING";
+type RealtimeSignalQuality = "GOOD" | "USABLE" | "DEGRADED" | "STALE" | "INVALID" | "MISSING";
 
 export type RigStateDerived =
   | "DRILLING_SLIDE"
@@ -19,21 +19,21 @@ export type RigStateDerived =
   | "TRIPPING"
   | "UNKNOWN";
 
-export interface SignalMeta {
+interface SignalMeta {
   source: string;
   sampleTimeMs: number;
   receivedTimeMs?: number;
-  quality: QualityFlag;
+  quality: RealtimeSignalQuality;
   freshnessMs?: number;
   notes?: readonly string[];
 }
 
-export interface ValueWithMeta<T> {
+interface ValueWithMeta<T> {
   value: T | null;
   meta: SignalMeta;
 }
 
-export interface RealtimeSample {
+interface RealtimeSample {
   readonly id: string;
   readonly sampleTimeMs: number;
   readonly rowIndex: number;
@@ -47,11 +47,6 @@ export interface RealtimeSample {
   /** Coarse rig state from pipeline (for TRIPPING etc. when RPM/ROP ambiguous). */
   rigStateHint?: ComputedRow["rigState"];
   rigSubStateHint?: ComputedRow["rigSubState"];
-}
-
-export interface RealtimeWindow {
-  readonly latest: RealtimeSample;
-  readonly recent: readonly RealtimeSample[];
 }
 
 export interface SlideIntervalDerived {
@@ -79,11 +74,11 @@ export interface DerivedRealtimeSignals {
   curvatureObservedActive?: ValueWithMeta<number>;
 }
 
-export interface SurveyAnchorForDerivation {
+interface SurveyAnchorForDerivation {
   mdM: number;
 }
 
-export interface DerivationPolicyRuntime {
+interface DerivationPolicyRuntime {
   rpmSlideMax: number;
   rpmRotateMin: number;
   minRopForDrilling: number;
@@ -98,7 +93,7 @@ export interface DerivationPolicyRuntime {
   pumpOnLpm: number;
 }
 
-export interface DeriveContext {
+interface DeriveContext {
   surveyAnchor: SurveyAnchorForDerivation;
   latestRow: ComputedRow;
   windowRows: readonly ComputedRow[];
@@ -113,7 +108,7 @@ export interface DeriveContext {
 function meta(
   source: string,
   sampleTimeMs: number,
-  quality: QualityFlag,
+  quality: RealtimeSignalQuality,
   notes: string[] = []
 ): SignalMeta {
   return { source, sampleTimeMs, quality, notes: notes.length ? notes : undefined };
@@ -161,12 +156,7 @@ function rowToSample(row: ComputedRow): RealtimeSample {
   };
 }
 
-export function buildRealtimeWindow(rows: readonly ComputedRow[], latest: ComputedRow): RealtimeWindow {
-  const recent = rows.map((r) => rowToSample(r));
-  return { latest: rowToSample(latest), recent };
-}
-
-export function deriveAdvanceMd(
+function deriveAdvanceMd(
   anchorMd: number,
   depthBitM: number | null,
   depthMeta: SignalMeta,
@@ -186,7 +176,7 @@ export function deriveAdvanceMd(
     return { value: null, meta: { ...depthMeta, quality: "INVALID", notes: ["AdvanceMD negative"] } };
   }
   const notes: string[] = [];
-  let quality: QualityFlag = depthMeta.quality === "GOOD" || depthMeta.quality === "USABLE" ? depthMeta.quality : "USABLE";
+  let quality: RealtimeSignalQuality = depthMeta.quality === "GOOD" || depthMeta.quality === "USABLE" ? depthMeta.quality : "USABLE";
   if (raw > maxAdvanceM) {
     quality = "DEGRADED";
     notes.push("AdvanceMD exceeds policy.maxProjectionAdvanceM");
@@ -201,14 +191,14 @@ export function deriveAdvanceMd(
   };
 }
 
-export function classifyRigStateFromRow(
+function classifyRigStateFromRow(
   row: RealtimeSample,
   evaluationTimeMs: number,
   staleMs: number,
   d: DerivationPolicyRuntime
 ): ValueWithMeta<RigStateDerived> {
   const notes: string[] = [];
-  let quality: QualityFlag = "USABLE";
+  let quality: RealtimeSignalQuality = "USABLE";
   const tMeta = meta("classifyRigState", row.sampleTimeMs, "GOOD");
 
   if (row.rigStateHint === "TRIPPING") {
@@ -273,7 +263,7 @@ export function classifyRigStateFromRow(
   return { value: "UNKNOWN", meta: { ...tMeta, sampleTimeMs: row.sampleTimeMs, quality: "DEGRADED", notes } };
 }
 
-export function computedRowToSampleWithRig(row: ComputedRow): RealtimeSample {
+function computedRowToSampleWithRig(row: ComputedRow): RealtimeSample {
   return rowToSample(row);
 }
 
@@ -282,8 +272,9 @@ function inferredOnBottomFromSample(row: RealtimeSample): boolean | null {
   return row.depthHoleM - row.depthBitM <= 1.5;
 }
 
-function circularMeanDeg(anglesDeg: number[]): number {
-  if (anglesDeg.length === 0) return 0;
+/** Mean direction of angles on the circle (unit-vector average). */
+function circularVectorMean(anglesDeg: number[]): { xb: number; yb: number } | null {
+  if (anglesDeg.length === 0) return null;
   let sx = 0;
   let sy = 0;
   for (const a of anglesDeg) {
@@ -292,22 +283,19 @@ function circularMeanDeg(anglesDeg: number[]): number {
     sy += Math.sin(r);
   }
   const n = anglesDeg.length;
-  return radToDeg(Math.atan2(sy / n, sx / n));
+  return { xb: sx / n, yb: sy / n };
+}
+
+function circularMeanDeg(anglesDeg: number[]): number {
+  const m = circularVectorMean(anglesDeg);
+  if (!m) return 0;
+  return radToDeg(Math.atan2(m.yb, m.xb));
 }
 
 function circularStdDevDeg(anglesDeg: number[]): number {
-  if (anglesDeg.length === 0) return Infinity;
-  let sx = 0;
-  let sy = 0;
-  for (const a of anglesDeg) {
-    const r = degToRad(a);
-    sx += Math.cos(r);
-    sy += Math.sin(r);
-  }
-  const n = anglesDeg.length;
-  const xb = sx / n;
-  const yb = sy / n;
-  const rlen = Math.hypot(xb, yb);
+  const m = circularVectorMean(anglesDeg);
+  if (!m) return Infinity;
+  const rlen = Math.hypot(m.xb, m.yb);
   if (rlen <= 1e-15 || rlen >= 1) return 0;
   return Math.sqrt(Math.max(0, -2 * Math.log(rlen)));
 }
@@ -445,13 +433,13 @@ function selectLastCompletedSlideInterval(intervals: readonly SlideIntervalDeriv
   return intervals[intervals.length - 1];
 }
 
-export function deriveIncNearBitCompValue(
+function deriveIncNearBitCompValue(
   rawDeg: number,
   toolfaceDeg: number | null,
   motorBendDeg: number | null,
   kb: number,
   mode: DerivationPolicyRuntime["compensationMode"]
-): { value: number | null; quality: QualityFlag; notes: string[] } {
+): { value: number | null; quality: RealtimeSignalQuality; notes: string[] } {
   const notes: string[] = [];
   if (mode === "NONE") {
     return { value: null, quality: "MISSING", notes: ["compensationMode NONE"] };

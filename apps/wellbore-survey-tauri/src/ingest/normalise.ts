@@ -18,7 +18,7 @@ import {
   incPlausible
 } from "./filterSpec";
 
-export interface NormaliseContext {
+interface NormaliseContext {
   sessionId: string;
   sourceRecordId: string | null;
   sourceType: IngestSourceType;
@@ -55,7 +55,7 @@ export function normaliseContextForSession(
   };
 }
 
-export interface NormaliseOutcome {
+interface NormaliseOutcome {
   row: CanonicalTelemetryRow | null;
   rejection: { stage: "sanitise" | "validate" | "filter_irrelevant" | "dedupe"; reasonCode: string; detail?: string } | null;
 }
@@ -294,7 +294,7 @@ export function updateLastEmitted(ctx: NormaliseContext, row: CanonicalTelemetry
   };
 }
 
-export function sortCanonicalRows(rows: CanonicalTelemetryRow[]): CanonicalTelemetryRow[] {
+function sortCanonicalRows(rows: CanonicalTelemetryRow[]): CanonicalTelemetryRow[] {
   return [...rows].sort((a, b) => {
     if (a.eventTimeMs !== b.eventTimeMs) return a.eventTimeMs - b.eventTimeMs;
     const oa = JSON.parse(a.provenanceJson) as { sourceOrdinal?: number };

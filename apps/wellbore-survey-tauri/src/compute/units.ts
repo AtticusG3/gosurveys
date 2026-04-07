@@ -1,5 +1,5 @@
-export const DEG_TO_RAD = Math.PI / 180;
-export const RAD_TO_DEG = 180 / Math.PI;
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
 
 /** 1 Gauss = 100,000 nanotesla; MWD bridge expects B vectors in Gauss. */
 export const NANOTESLA_PER_GAUSS = 100_000;

@@ -1,36 +1,7 @@
 import { bTotalGaussFromNanotesla, degToRad, radToDeg } from "./units";
 import type { AppSettings } from "../data/types";
 
-interface MwdRequest {
-  gx: number;
-  gy: number;
-  gz: number;
-  bx: number;
-  by: number;
-  bz: number;
-  btotal: number;
-  dipAngle: number;
-  decl: number;
-  gridconv: number;
-  lat: number;
-  lon: number;
-  applyAxial: boolean;
-  gate: {
-    mode: AppSettings["geomagnetic"]["sucopGate"]["mode"];
-    enableObservability: number;
-    disableObservability: number;
-    useMinPredictedAxialField: boolean;
-    minPredictedAxialField: number;
-    useMaxTotalFieldError: boolean;
-    maxTotalFieldError: number;
-    useMaxAxialFieldError: boolean;
-    maxAxialFieldError: number;
-    hasPreviousState: boolean;
-    previousState: "ENABLED" | "DISABLED";
-  };
-}
-
-export interface SucopGateDiagnostics {
+interface SucopGateDiagnostics {
   mode: AppSettings["geomagnetic"]["sucopGate"]["mode"];
   allowSucop: boolean;
   nextState: "ENABLED" | "DISABLED";
@@ -55,7 +26,7 @@ interface MwdReply {
   gate: SucopGateDiagnostics;
 }
 
-export interface MwdSolvedResult {
+interface MwdSolvedResult {
   tfDeg: number;
   incDeg: number;
   aziDeg: number;
@@ -63,7 +34,7 @@ export interface MwdSolvedResult {
   bzCorrApplied: boolean;
 }
 
-export interface ChainStation {
+interface ChainStation {
   md: number;
   inc: number;
   azi: number;
@@ -136,53 +107,6 @@ async function postJson<TReq, TReply>(url: string, body: TReq, timeoutMs = BRIDG
   throw new Error(`bridge_unreachable url=${url} reason=${reason}`);
 }
 
-export async function computeMwd(settings: AppSettings, row: {
-  gx: number;
-  gy: number;
-  gz: number;
-  bx: number;
-  by: number;
-  bz: number;
-}): Promise<MwdSolvedResult> {
-  const gate = settings.geomagnetic.sucopGate;
-  const req: MwdRequest = {
-    gx: row.gx,
-    gy: row.gy,
-    gz: row.gz,
-    bx: row.bx,
-    by: row.by,
-    bz: row.bz,
-    btotal: bTotalGaussFromNanotesla(settings.geomagnetic.bTotal),
-    dipAngle: degToRad(settings.geomagnetic.dipAngleDeg),
-    decl: degToRad(settings.geomagnetic.declinationDeg),
-    gridconv: degToRad(settings.geomagnetic.gridConvergenceDeg),
-    lat: degToRad(settings.geomagnetic.latitudeDeg),
-    lon: degToRad(settings.geomagnetic.longitudeDeg),
-    applyAxial: settings.geomagnetic.applyAxial,
-    gate: {
-      mode: gate.mode,
-      enableObservability: gate.enableObservability,
-      disableObservability: gate.disableObservability,
-      useMinPredictedAxialField: gate.useMinPredictedAxialField,
-      minPredictedAxialField: gate.minPredictedAxialField,
-      useMaxTotalFieldError: gate.useMaxTotalFieldError,
-      maxTotalFieldError: gate.maxTotalFieldError,
-      useMaxAxialFieldError: gate.useMaxAxialFieldError,
-      maxAxialFieldError: gate.maxAxialFieldError,
-      hasPreviousState: false,
-      previousState: "DISABLED"
-    }
-  };
-  const reply = await postJson<MwdRequest, MwdReply>(`${settings.bridgeUrl}/api/mwd-station`, req);
-  return {
-    tfDeg: radToDeg(reply.toolface),
-    incDeg: radToDeg(reply.inc),
-    aziDeg: radToDeg(reply.aziCorrected),
-    gate: reply.gate,
-    bzCorrApplied: reply.bzCorrApplied
-  };
-}
-
 export async function computeMwdBatch(
   settings: AppSettings,
   rows: Array<{ gx: number; gy: number; gz: number; bx: number; by: number; bz: number }>
@@ -248,18 +172,6 @@ export async function computeMwdBatch(
     }
   }
   return { results: allResults, errors: allErrors };
-}
-
-export async function recalcChain(settings: AppSettings, stations: ChainStation[]): Promise<ChainStation[]> {
-  return recalcChainFromAnchor(settings, stations, {
-    md: settings.anchor.md,
-    inc: settings.anchor.incDeg,
-    azi: settings.anchor.aziDeg,
-    tvd: settings.anchor.tvd,
-    ns: settings.anchor.ns,
-    ew: settings.anchor.ew,
-    vSec: 0
-  });
 }
 
 export async function recalcChainFromAnchor(

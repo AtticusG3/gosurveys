@@ -15,22 +15,22 @@ import {
   wrapAziDeg
 } from "./projectionMath";
 
-export type ProjectionMethodId = "tangent" | "trend_n" | "inc_near_bit_comp_2d" | "slide_3d";
+type ProjectionMethodId = "tangent" | "trend_n" | "inc_near_bit_comp_2d" | "slide_3d";
 
-export type ProjectionConfidenceClass = "HIGH" | "MEDIUM" | "LOW" | "FALLBACK";
+type ProjectionConfidenceClass = "HIGH" | "MEDIUM" | "LOW" | "FALLBACK";
 
-export interface ProjectionEligibility {
+interface ProjectionEligibility {
   ok: boolean;
   reasons: string[];
   warnings: string[];
 }
 
-export interface ProjectionAssumption {
+interface ProjectionAssumption {
   code: string;
   detail: string;
 }
 
-export interface ProjectionInputUsage {
+interface ProjectionInputUsage {
   usedSurveyBase: boolean;
   usedRecentSurveys: boolean;
   usedAdvanceMd: boolean;
@@ -42,7 +42,7 @@ export interface ProjectionInputUsage {
   usedCompletedSlideInterval: boolean;
 }
 
-export interface ProjectionDiagnostics {
+interface ProjectionDiagnostics {
   advanceMdM: number | null;
   estimatedCurvatureDegPer30m: number | null;
   averageToolfaceDeg: number | null;
@@ -52,13 +52,13 @@ export interface ProjectionDiagnostics {
   notes: string[];
 }
 
-export interface PenaltyEntry {
+interface PenaltyEntry {
   code: string;
   points: number;
   detail: string;
 }
 
-export interface ProjectionConfidenceBreakdown {
+interface ProjectionConfidenceBreakdown {
   totalScore: number;
   confidenceClass: ProjectionConfidenceClass;
   evidenceScore: number;
@@ -69,7 +69,7 @@ export interface ProjectionConfidenceBreakdown {
   penalties: PenaltyEntry[];
 }
 
-export interface ProjectionState {
+interface ProjectionState {
   mdProjM: number;
   incProjDeg: number | null;
   aziProjDeg: number | null;
@@ -78,7 +78,7 @@ export interface ProjectionState {
   tvdProjM: number;
 }
 
-export interface ProjectionResult {
+interface ProjectionResult {
   methodId: ProjectionMethodId;
   eligible: ProjectionEligibility;
   state: ProjectionState | null;
@@ -193,14 +193,18 @@ function scoreAssembly(
   return { total: Math.max(0, Math.min(100, raw - pen)), penalties };
 }
 
-export function canRunTangent(advanceM: number | null): ProjectionEligibility {
+function projectionDistanceScore(advanceM: number, maxAdvanceM: number): number {
+  return 100 * Math.max(0, 1 - advanceM / Math.max(maxAdvanceM, 1e-6));
+}
+
+function canRunTangent(advanceM: number | null): ProjectionEligibility {
   const reasons: string[] = [];
   if (advanceM === null || !Number.isFinite(advanceM)) reasons.push("Missing AdvanceMD");
   else if (advanceM < 0) reasons.push("AdvanceMD negative");
   return { ok: reasons.length === 0, reasons, warnings: [] };
 }
 
-export function projectTangent(
+function projectTangent(
   baseMd: number,
   baseIncDeg: number,
   baseAziDeg: number,
@@ -239,7 +243,7 @@ export function projectTangent(
   penalties.push({ code: "P08", points: 0, detail: "Tangent capped at MEDIUM by policy" });
 
   const pos = tangentPosition(baseNorth, baseEast, baseTvd, baseIncDeg, baseAziDeg, advanceM, vsaDeg);
-  const distScore = 100 * Math.max(0, 1 - advanceM / Math.max(policy.maxProjectionAdvanceM, 1e-6));
+  const distScore = projectionDistanceScore(advanceM, policy.maxProjectionAdvanceM);
   const ev = 100;
   const geom = 60;
   const fresh = 80;
@@ -279,7 +283,7 @@ export function projectTangent(
   };
 }
 
-export function canRunTrendN(recentCount: number, policy: ProjectionPolicyRuntime): ProjectionEligibility {
+function canRunTrendN(recentCount: number, policy: ProjectionPolicyRuntime): ProjectionEligibility {
   const reasons: string[] = [];
   if (recentCount < policy.trendMinRecentSurveys) {
     reasons.push(`Need at least ${policy.trendMinRecentSurveys} recent surveys`);
@@ -287,7 +291,7 @@ export function canRunTrendN(recentCount: number, policy: ProjectionPolicyRuntim
   return { ok: reasons.length === 0, reasons, warnings: [] };
 }
 
-export function projectTrendN(
+function projectTrendN(
   baseMd: number,
   baseIncDeg: number,
   baseAziDeg: number,
@@ -357,7 +361,7 @@ export function projectTrendN(
   const fresh = 70;
   const residualHint = bInc !== null ? Math.min(1, Math.abs(bInc) * 30) : 0.5;
   const stab = Math.max(40, 100 - residualHint * 40);
-  const distScore = 100 * Math.max(0, 1 - advanceM / Math.max(policy.maxProjectionAdvanceM, 1e-6));
+  const distScore = projectionDistanceScore(advanceM, policy.maxProjectionAdvanceM);
   const { total, penalties: p2 } = scoreAssembly(evidence, geom, fresh, stab, distScore, penalties);
 
   return {
@@ -388,7 +392,7 @@ export function projectTrendN(
   };
 }
 
-export function canRunInc2d(
+function canRunInc2d(
   advanceM: number | null,
   incNearBitCompDeg: number | null
 ): ProjectionEligibility {
@@ -400,7 +404,7 @@ export function canRunInc2d(
   return { ok: reasons.length === 0, reasons, warnings: [] };
 }
 
-export function projectIncNearBitComp2d(
+function projectIncNearBitComp2d(
   baseMd: number,
   baseIncDeg: number,
   baseAziDeg: number,
@@ -441,7 +445,7 @@ export function projectIncNearBitComp2d(
   const geom = 55;
   const fresh = 65;
   const stab = 70;
-  const distScore = 100 * Math.max(0, 1 - advanceM / Math.max(policy.maxProjectionAdvanceM, 1e-6));
+  const distScore = projectionDistanceScore(advanceM, policy.maxProjectionAdvanceM);
   const { total, penalties: p2 } = scoreAssembly(evidence, geom, fresh, stab, distScore, penalties);
   let totalCapped = total;
   let cls = classifyConfidence(totalCapped);
@@ -535,7 +539,7 @@ function slideContextFromDerived(
   };
 }
 
-export function canRunSlide3d(
+function canRunSlide3d(
   advanceM: number | null,
   curvatureDegPer30m: number | null,
   toolfaceDeg: number | null,
@@ -552,7 +556,7 @@ export function canRunSlide3d(
   return { ok: reasons.length === 0, reasons, warnings };
 }
 
-export function projectSlide3d(
+function projectSlide3d(
   baseMd: number,
   baseIncDeg: number,
   baseAziDeg: number,
@@ -621,7 +625,7 @@ export function projectSlide3d(
   const geom = frame ? 85 : 55;
   const fresh = usedActiveInterval ? 90 : usedCompletedInterval ? 72 : 55;
   const stab = usedActiveInterval ? 85 : usedCompletedInterval ? 65 : 50;
-  const distScore = 100 * Math.max(0, 1 - advanceM / Math.max(policy.maxProjectionAdvanceM, 1e-6));
+  const distScore = projectionDistanceScore(advanceM, policy.maxProjectionAdvanceM);
   const { total, penalties: p2 } = scoreAssembly(evidence, geom, fresh, stab, distScore, penalties);
 
   return {
@@ -654,7 +658,7 @@ export function projectSlide3d(
   };
 }
 
-export interface ProjectionEngineInput {
+interface ProjectionEngineInput {
   base: {
     md: number;
     incDeg: number;
@@ -673,7 +677,7 @@ export interface ProjectionEngineInput {
   vsaDeg: number;
 }
 
-export interface ProjectionEngineOutput {
+interface ProjectionEngineOutput {
   primary: ProjectionResult;
   alternates: ProjectionResult[];
   selectionReason: string;

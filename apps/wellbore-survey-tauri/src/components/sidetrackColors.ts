@@ -1,4 +1,4 @@
-export interface SidetrackColorSet {
+interface SidetrackColorSet {
   survey: string;
   projection: string;
 }
