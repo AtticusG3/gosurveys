@@ -2,7 +2,7 @@
 // Closed-loop optimisation types – mirrors closedloop/types/types.go
 // ---------------------------------------------------------------------------
 
-export interface DataQualityStats {
+interface DataQualityStats {
   totalRows: number;
   validRows: number;
   excludedRows: number;
@@ -20,36 +20,13 @@ export interface DatasetManifest {
   qualityStats: DataQualityStats;
 }
 
-export interface WellRow {
-  timestampMs: number;
-  md: number;
-  inc: number;
-  azi: number;
-  tvd: number;
-  ns: number;
-  ew: number;
-  bitDepthM: number;
-  holeDepthM: number;
-  gx: number;
-  gy: number;
-  gz: number;
-  bx: number;
-  by: number;
-  bz: number;
-  rpm: number;
-  ropMPerHr: number;
-  dlsDeg30m: number;
-  toolfaceDeg: number;
-  isSurvey: boolean;
-  qualityFlag: string;
+/** Optional offline evaluation path (bridge /api/closedloop/evaluate). */
+export interface EvaluationOptions {
+  residualMode?: "none" | "linear";
+  residualGain?: number;
 }
 
-export interface WellRecord {
-  wellId: string;
-  rows: WellRow[];
-}
-
-export interface ProjectionSnapshot {
+interface ProjectionSnapshot {
   stepIndex: number;
   wellId: string;
   timestampMs: number;
@@ -63,31 +40,12 @@ export interface ProjectionSnapshot {
   methodUsed: string;
 }
 
-export interface TruthMatch {
-  projection: ProjectionSnapshot;
-  truthMd: number;
-  truthTvd: number;
-  truthNs: number;
-  truthEw: number;
-  truthIncDeg: number;
-  truthAziDeg: number;
-  matchQuality: string;
-  mdDelta: number;
-}
-
 export interface OverlayConfig {
   id: string;
   version: string;
   description: string;
   parameters: Record<string, number>;
   createdAt: string;
-}
-
-export interface ParameterBound {
-  name: string;
-  min: number;
-  max: number;
-  step: number;
 }
 
 export interface ScoreMetrics {
@@ -101,7 +59,7 @@ export interface ScoreMetrics {
   p95PositionalErrorM: number;
 }
 
-export interface SliceMetric {
+interface SliceMetric {
   sliceName: string;
   matchCount: number;
   meanPositionalErrorM: number;
@@ -111,7 +69,7 @@ export interface SliceMetric {
   meanAziErrorDeg: number;
 }
 
-export interface TailRiskStats {
+interface TailRiskStats {
   worstDecileMeanErrorM: number;
   worstDecileMaxErrorM: number;
   p99PositionalErrorM: number;
@@ -168,39 +126,7 @@ export interface CandidateRecord {
   notes: string;
 }
 
-export interface OptimisationRun {
-  id: string;
-  datasetId: string;
-  strategy: string;
-  status: string;
-  candidates: string[];
-  bestScore: number;
-  baseScore: number;
-  iterations: number;
-  startedAt: string;
-  completedAt?: string;
-  config: unknown;
-}
-
-export interface ResidualModel {
-  id: string;
-  type: string;
-  version: string;
-  weights: Record<string, number>;
-  createdAt: string;
-  datasetId: string;
-  description: string;
-}
-
-export interface ResidualCorrection {
-  tvdCorrectionM: number;
-  nsCorrectionM: number;
-  ewCorrectionM: number;
-  incCorrectionDeg: number;
-  aziCorrectionDeg: number;
-}
-
-export interface SliceComparison {
+interface SliceComparison {
   sliceName: string;
   baselineMeanErr: number;
   candidateMeanErr: number;
@@ -228,7 +154,7 @@ export interface ClosedLoopStatus {
 }
 
 // POST /api/closedloop/replay response shape (from replay.ReplayResult)
-export interface WellReplayResult {
+interface WellReplayResult {
   wellId: string;
   snapshots: ProjectionSnapshot[];
 }
@@ -252,7 +178,7 @@ export interface PromotionResult {
   decision: PromotionDecision;
 }
 
-export interface PromotionDecision {
+interface PromotionDecision {
   allowed: boolean;
   reasons: string[];
   guardrails_passed: boolean;

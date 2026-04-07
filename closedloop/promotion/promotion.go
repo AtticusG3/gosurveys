@@ -38,42 +38,62 @@ type PromotionDecision struct {
 }
 
 // EvaluateForPromotion checks whether a candidate meets the criteria for promotion.
-// It inspects guardrail thresholds, minimum match count, and improvement over baseline.
-func EvaluateForPromotion(candidate types.CandidateRecord, guardrails types.GuardrailCheck) PromotionDecision {
+// It uses guardrail results from the candidate's scored run (candidate.Score.Guardrails),
+// enforces minimum match count from those guardrails (with defaults if unset), and
+// requires strict score improvement over baseline when a baseline is present (overall
+// score is higher-is-better; see scoring.compositeScore).
+func EvaluateForPromotion(candidate types.CandidateRecord) PromotionDecision {
 	decision := PromotionDecision{
 		Allowed:          true,
 		GuardrailsPassed: true,
 	}
 
-	if !guardrails.Passed {
+	hasScore := candidate.Score.RunID != ""
+	if !hasScore {
 		decision.Allowed = false
 		decision.GuardrailsPassed = false
+		decision.Reasons = append(decision.Reasons, "candidate has no score")
+		return decision
+	}
+
+	g := candidate.Score.Guardrails
+	base := types.DefaultGuardrails()
+	if g.MinRequiredMatchCount == 0 {
+		g.MinRequiredMatchCount = base.MinRequiredMatchCount
+	}
+	if g.MaxAllowedMeanErrorM == 0 {
+		g.MaxAllowedMeanErrorM = base.MaxAllowedMeanErrorM
+	}
+	if g.MaxAllowedP95ErrorM == 0 {
+		g.MaxAllowedP95ErrorM = base.MaxAllowedP95ErrorM
+	}
+	if g.MaxAllowedTailRiskM == 0 {
+		g.MaxAllowedTailRiskM = base.MaxAllowedTailRiskM
+	}
+
+	decision.GuardrailsPassed = g.Passed
+	if !g.Passed {
+		decision.Allowed = false
 		decision.Reasons = append(decision.Reasons, "guardrails did not pass")
-		for _, f := range guardrails.Failures {
+		for _, f := range g.Failures {
 			decision.Reasons = append(decision.Reasons, fmt.Sprintf("guardrail failure: %s", f))
 		}
 	}
 
-	hasScore := candidate.Score.RunID != ""
-	if hasScore && candidate.Score.MatchCount < guardrails.MinRequiredMatchCount {
+	if candidate.Score.MatchCount < g.MinRequiredMatchCount {
 		decision.Allowed = false
 		decision.Reasons = append(decision.Reasons,
 			fmt.Sprintf("insufficient match count: %d < %d required",
-				candidate.Score.MatchCount, guardrails.MinRequiredMatchCount))
+				candidate.Score.MatchCount, g.MinRequiredMatchCount))
 	}
 
-	if hasScore && candidate.BaselineScore != nil {
-		if candidate.Score.OverallScore >= candidate.BaselineScore.OverallScore {
+	if candidate.BaselineScore != nil && candidate.BaselineScore.RunID != "" {
+		if candidate.Score.OverallScore <= candidate.BaselineScore.OverallScore {
 			decision.Allowed = false
 			decision.Reasons = append(decision.Reasons,
-				fmt.Sprintf("no improvement over baseline: candidate %.4f >= baseline %.4f",
+				fmt.Sprintf("no improvement over baseline: candidate %.4f <= baseline %.4f (higher score is better)",
 					candidate.Score.OverallScore, candidate.BaselineScore.OverallScore))
 		}
-	}
-
-	if !hasScore {
-		decision.Allowed = false
-		decision.Reasons = append(decision.Reasons, "candidate has no score")
 	}
 
 	if decision.Allowed {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { updateFirstBhaBitLead } from "../compute/bhaSurvey";
 import type { AppSettings, BHAConfig, Mode, SensorOrientation, ToolMode, WitsMappingRow, WitsMergeFieldRule } from "../data/types";
 import { defaultDerivationPolicy, defaultProjectionPolicy } from "../settings/defaults";
@@ -23,6 +23,30 @@ function moveMergeRule(rows: WitsMergeFieldRule[], idx: number, delta: -1 | 1): 
   const [item] = next.splice(idx, 1);
   next.splice(target, 0, item);
   return next;
+}
+
+function CompactFieldMappingTable(props: {
+  title: string;
+  help: string;
+  thirdColumnHeader: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="settings-section">
+      <h3>{props.title}</h3>
+      <p className="mapping-help">{props.help}</p>
+      <table className="compact-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Internal Field</th>
+            <th>{props.thirdColumnHeader}</th>
+          </tr>
+        </thead>
+        <tbody>{props.children}</tbody>
+      </table>
+    </div>
+  );
 }
 
 const csvMappingLabels: Array<{ key: keyof AppSettings["csvMapping"]; label: string }> = [
@@ -818,75 +842,53 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
       </div>
 
       <div className="settings-row">
-        <div className="settings-section">
-          <h3>CSV Column Mapping</h3>
-          <p className="mapping-help">
-            Use exact CSV header names or #columnIndex (0-based), for example #3.
-          </p>
-          <table className="compact-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Internal Field</th>
-                <th>CSV Header or #Index</th>
-              </tr>
-            </thead>
-            <tbody>
-              {csvMappingLabels.map((def, idx) => (
-                <tr key={def.key}>
-                  <td>{idx + 1}</td>
-                  <td>{def.label}</td>
-                  <td>
-                    <input
-                      value={value.csvMapping[def.key]}
-                      onChange={(e) =>
-                        onChange({
-                          ...value,
-                          csvMapping: { ...value.csvMapping, [def.key]: e.target.value }
-                        })
-                      }
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <CompactFieldMappingTable
+          title="CSV Column Mapping"
+          help="Use exact CSV header names or #columnIndex (0-based), for example #3."
+          thirdColumnHeader="CSV Header or #Index"
+        >
+          {csvMappingLabels.map((def, idx) => (
+            <tr key={def.key}>
+              <td>{idx + 1}</td>
+              <td>{def.label}</td>
+              <td>
+                <input
+                  value={value.csvMapping[def.key]}
+                  onChange={(e) =>
+                    onChange({
+                      ...value,
+                      csvMapping: { ...value.csvMapping, [def.key]: e.target.value }
+                    })
+                  }
+                />
+              </td>
+            </tr>
+          ))}
+        </CompactFieldMappingTable>
 
-        <div className="settings-section">
-          <h3>WITS Mapping</h3>
-          <p className="mapping-help">
-            Map each internal field to its WITS record ID tag. Row numbers align with CSV Mapping for side-by-side setup.
-          </p>
-          <table className="compact-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Internal Field</th>
-                <th>Record ID</th>
-              </tr>
-            </thead>
-            <tbody>
-              {orderedWitsRows.map((row, idx) => (
-                <tr key={row.internalField}>
-                  <td>{idx + 1}</td>
-                  <td>{row.internalField}</td>
-                  <td>
-                    <input
-                      value={row.recordId}
-                      onChange={(e) =>
-                        onChange({
-                          ...value,
-                          witsMappings: updateMappingRowByField(value.witsMappings, row.internalField, { recordId: e.target.value })
-                        })
-                      }
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <CompactFieldMappingTable
+          title="WITS Mapping"
+          help="Map each internal field to its WITS record ID tag. Row numbers align with CSV Mapping for side-by-side setup."
+          thirdColumnHeader="Record ID"
+        >
+          {orderedWitsRows.map((row, idx) => (
+            <tr key={row.internalField}>
+              <td>{idx + 1}</td>
+              <td>{row.internalField}</td>
+              <td>
+                <input
+                  value={row.recordId}
+                  onChange={(e) =>
+                    onChange({
+                      ...value,
+                      witsMappings: updateMappingRowByField(value.witsMappings, row.internalField, { recordId: e.target.value })
+                    })
+                  }
+                />
+              </td>
+            </tr>
+          ))}
+        </CompactFieldMappingTable>
       </div>
     </section>
   );

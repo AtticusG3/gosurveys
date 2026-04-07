@@ -764,7 +764,7 @@ export default function App(): JSX.Element {
       )}
 
       {activeTab === "closedloop" && (
-        <ClosedLoopPage bridgeUrl={settings.bridgeUrl ?? "http://127.0.0.1:9380"} />
+        <ClosedLoopPage bridgeUrl={settings.bridgeUrl ?? "http://127.0.0.1:9380"} rows={rows} />
       )}
 
       {activeTab === "help" && (

@@ -1,6 +1,6 @@
 import type { RawRow } from "./types";
 
-export interface SurveyGateDecision {
+interface SurveyGateDecision {
   skipSurvey: boolean;
   reason: string | null;
 }

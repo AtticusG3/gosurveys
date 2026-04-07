@@ -234,3 +234,32 @@ func TestDisabledModelReturnsZero(t *testing.T) {
 		t.Errorf("disabled model should return 0, got %f", corr.TVDCorrectionM)
 	}
 }
+
+func TestCorrectedMatches_AppliesTrainedModel(t *testing.T) {
+	matches := makeTrainingMatches()
+	m := NewLinearResidualModel("m1", 1.0)
+	if err := m.Train(matches); err != nil {
+		t.Fatal(err)
+	}
+	out, err := CorrectedMatches(matches, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != len(matches) {
+		t.Fatalf("len %d, want %d", len(out), len(matches))
+	}
+	if out[0].TruthTVD != matches[0].TruthTVD {
+		t.Error("truth must be unchanged")
+	}
+	if out[0].Projection.ProjectedTVD == matches[0].Projection.ProjectedTVD {
+		t.Error("expected projection to change after residual")
+	}
+}
+
+func TestCorrectedMatches_RequiresEnabledModel(t *testing.T) {
+	m := NewLinearResidualModel("m2", 1.0)
+	_, err := CorrectedMatches(makeTrainingMatches(), m)
+	if err == nil {
+		t.Error("expected error when model not trained")
+	}
+}

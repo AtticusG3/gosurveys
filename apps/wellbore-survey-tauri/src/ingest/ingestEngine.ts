@@ -2,7 +2,7 @@ import type { Database, Statement } from "sql.js";
 
 import type { AppSettings, WitsRecord } from "../data/types";
 import { processRows, type ProcessResult } from "../compute/pipeline";
-import { parseCsvChunksWithRaw, parseCsvTextWithRaw } from "../data/csv";
+import { parseCsvChunksWithRaw, parseCsvTextWithRaw, type CsvParsedRow } from "../data/csv";
 import { mapWitsFrameToRow } from "../data/wits";
 import type { PipelineInputRow } from "./canonicalTypes";
 import {
@@ -15,6 +15,7 @@ import {
 import {
   canonicalToPipelineInput,
   normaliseContextForSession,
+  pipelineInputToRawRow,
   rawRowToCanonical,
   updateLastEmitted
 } from "./normalise";
@@ -52,11 +53,189 @@ function getSessionCtx(sessionId: string): SessionCtx {
   return c;
 }
 
+const INSERT_SOURCE_RECORD_SQL = `INSERT INTO source_records (id, session_id, source_ordinal, source_type, raw_payload, parsed_at_ms)
+     VALUES (?,?,?,?,?,?)`;
+
+const INSERT_REJECTED_SQL = `INSERT INTO rejected_records (id, session_id, source_record_id, stage, reason_code, detail, raw_snippet, created_at_ms)
+     VALUES (?,?,?,?,?,?,?,?)`;
+
+const INSERT_CANONICAL_SQL = `INSERT INTO canonical_telemetry (
+      id, session_id, sequence_index, source_type, source_record_id,
+      event_time_ms, receive_time_ms, ingest_time_ms, timestamp_display, original_timestamp_raw,
+      bit_depth_m, hole_depth_m, block_position_m, hookload_kn,
+      rop_m_per_hr, rpm, torque,
+      pump_rate_1_lpm, pump_rate_2_lpm, pump_rate_3_lpm, pump_rate_total_lpm,
+      spp_kpa, wob_kn,
+      gx, gy, gz, bx, by, bz,
+      inc_deg, azi_deg, toolface_deg, near_bit_inc_deg,
+      quality_flags, dedup_key, provenance_json
+    ) VALUES (
+      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+    )`;
+
+function prepareCsvIngestStatements(db: Database): {
+  insertSourceStmt: Statement;
+  insertRejectedStmt: Statement;
+  insertCanonicalStmt: Statement;
+} {
+  return {
+    insertSourceStmt: db.prepare(INSERT_SOURCE_RECORD_SQL),
+    insertRejectedStmt: db.prepare(INSERT_REJECTED_SQL),
+    insertCanonicalStmt: db.prepare(INSERT_CANONICAL_SQL)
+  };
+}
+
+type CsvIngestStmtBundle = ReturnType<typeof prepareCsvIngestStatements>;
+
+function applyParsedCsvRow(
+  db: Database,
+  sessionId: string,
+  now: number,
+  sctx: SessionCtx,
+  pr: CsvParsedRow,
+  stmts: CsvIngestStmtBundle
+): { inserted: number; rejected: number } {
+  const delta = { inserted: 0, rejected: 0 };
+  const srcId = randomId("src");
+  stmts.insertSourceStmt.run([srcId, sessionId, pr.rowIndex + 1, "csv", "", now]);
+
+  const nctx = normaliseContextForSession(
+    sessionId,
+    "csv",
+    srcId,
+    now,
+    now,
+    sctx.startedAtMs,
+    INGEST_RULES_VERSION,
+    pr.rowIndex + 1
+  );
+  nctx.lastEmitted = sctx.lastEmitted;
+  const rowId = randomId("ct");
+  const out = rawRowToCanonical(nctx, pr.row, rowId);
+  if (out.rejection) {
+    delta.rejected = 1;
+    insertRejected(
+      db,
+      sessionId,
+      srcId,
+      out.rejection.stage,
+      out.rejection.reasonCode,
+      out.rejection.detail ?? null,
+      pr.rawLine.slice(0, 500),
+      stmts.insertRejectedStmt
+    );
+    sctx.lastEmitted = nctx.lastEmitted;
+    return delta;
+  }
+  if (out.row) {
+    out.row.sequenceIndex = pr.rowIndex;
+    const ok = upsertCanonical(db, out.row, stmts.insertCanonicalStmt);
+    if (ok) {
+      delta.inserted = 1;
+      updateLastEmitted(nctx, out.row);
+    } else {
+      delta.rejected = 1;
+      insertRejected(
+        db,
+        sessionId,
+        srcId,
+        "dedupe",
+        "dedup_exact_same_key",
+        "session+dedup_key",
+        null,
+        stmts.insertRejectedStmt
+      );
+    }
+    sctx.lastEmitted = nctx.lastEmitted;
+  }
+  return delta;
+}
+
+const INSERT_INGEST_SESSION_SQL = `INSERT INTO ingest_sessions (id, well_id, source_type, source_label, started_at_ms, ended_at_ms, ingest_rules_version, content_fingerprint, created_at_ms)
+     VALUES (?,?,?,?,?,?,?,?,?)`;
+
+function startCsvIngestSession(
+  db: Database,
+  sourceLabel: string,
+  contentFingerprint: string | null
+): { sessionId: string; now: number; sctx: SessionCtx; stmts: CsvIngestStmtBundle } {
+  const now = Date.now();
+  const sessionId = randomId("ses");
+  db.run(INSERT_INGEST_SESSION_SQL, [
+    sessionId,
+    DEFAULT_WELL_ID,
+    "csv",
+    sourceLabel,
+    now,
+    now,
+    INGEST_RULES_VERSION,
+    contentFingerprint,
+    now
+  ]);
+  const sctx: SessionCtx = { lastEmitted: null, startedAtMs: now };
+  sessionCtxById.set(sessionId, sctx);
+  return { sessionId, now, sctx, stmts: prepareCsvIngestStatements(db) };
+}
+
+function freeCsvIngestStatements(stmts: CsvIngestStmtBundle): void {
+  stmts.insertSourceStmt.free();
+  stmts.insertRejectedStmt.free();
+  stmts.insertCanonicalStmt.free();
+}
+
+async function runCsvIngestTransaction(
+  db: Database,
+  stmts: CsvIngestStmtBundle,
+  body: () => void | Promise<void>
+): Promise<void> {
+  db.run("BEGIN TRANSACTION");
+  try {
+    await body();
+    db.run("COMMIT");
+  } catch (err) {
+    db.run("ROLLBACK");
+    throw err;
+  } finally {
+    freeCsvIngestStatements(stmts);
+  }
+}
+
+function finalizeCsvIngestSession(db: Database, sessionId: string, settings: AppSettings): number {
+  const finalizeStartedMs = performance.now();
+  refreshSurveyStationsForSession(db, sessionId, settings);
+  schedulePersistIngestDb();
+  return performance.now() - finalizeStartedMs;
+}
+
+function ingestCsvTimingResult(
+  sessionId: string,
+  insertedRows: number,
+  rejected: number,
+  parseMs: number,
+  finalizeMs: number,
+  totalStartedMs: number
+): IngestCsvResult {
+  return {
+    sessionId,
+    insertedRows,
+    rejected,
+    parseMs,
+    finalizeMs,
+    totalMs: performance.now() - totalStartedMs
+  };
+}
+
 function insertRejected(
   db: Database,
   sessionId: string,
   sourceRecordId: string | null,
-  stage: import("./canonicalTypes").RejectedRecord["stage"],
+  stage:
+    | "parse"
+    | "sanitise"
+    | "validate"
+    | "dedupe"
+    | "filter_irrelevant"
+    | "ordering",
   reasonCode: string,
   detail: string | null,
   rawSnippet: string | null,
@@ -145,7 +324,7 @@ function upsertCanonical(db: Database, row: import("./canonicalTypes").Canonical
   }
 }
 
-export async function ensureActiveWitsSession(sourceLabel: string): Promise<string> {
+async function ensureActiveWitsSession(sourceLabel: string): Promise<string> {
   const db = await getIngestDb();
   let sid = getWitsStreamSessionId(db);
   const now = Date.now();
@@ -175,7 +354,7 @@ export async function endWitsStreamSession(): Promise<void> {
   schedulePersistIngestDb();
 }
 
-export interface IngestCsvResult {
+interface IngestCsvResult {
   sessionId: string;
   insertedRows: number;
   rejected: number;
@@ -198,104 +377,22 @@ export async function ingestCsvFile(
 ): Promise<IngestCsvResult> {
   const db = await getIngestDb();
   const totalStartedMs = performance.now();
-  const now = Date.now();
-  const sessionId = randomId("ses");
   const fingerprint = simpleFingerprint(csvText);
-  db.run(
-    `INSERT INTO ingest_sessions (id, well_id, source_type, source_label, started_at_ms, ended_at_ms, ingest_rules_version, content_fingerprint, created_at_ms)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
-    [sessionId, DEFAULT_WELL_ID, "csv", sourceLabel, now, now, INGEST_RULES_VERSION, fingerprint, now]
-  );
-  const sctx = { lastEmitted: null, startedAtMs: now };
-  sessionCtxById.set(sessionId, sctx);
-  const insertSourceStmt = db.prepare(
-    `INSERT INTO source_records (id, session_id, source_ordinal, source_type, raw_payload, parsed_at_ms)
-     VALUES (?,?,?,?,?,?)`
-  );
-  const insertRejectedStmt = db.prepare(
-    `INSERT INTO rejected_records (id, session_id, source_record_id, stage, reason_code, detail, raw_snippet, created_at_ms)
-     VALUES (?,?,?,?,?,?,?,?)`
-  );
-  const insertCanonicalStmt = db.prepare(
-    `INSERT INTO canonical_telemetry (
-      id, session_id, sequence_index, source_type, source_record_id,
-      event_time_ms, receive_time_ms, ingest_time_ms, timestamp_display, original_timestamp_raw,
-      bit_depth_m, hole_depth_m, block_position_m, hookload_kn,
-      rop_m_per_hr, rpm, torque,
-      pump_rate_1_lpm, pump_rate_2_lpm, pump_rate_3_lpm, pump_rate_total_lpm,
-      spp_kpa, wob_kn,
-      gx, gy, gz, bx, by, bz,
-      inc_deg, azi_deg, toolface_deg, near_bit_inc_deg,
-      quality_flags, dedup_key, provenance_json
-    ) VALUES (
-      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
-    )`
-  );
+  const { sessionId, now, sctx, stmts } = startCsvIngestSession(db, sourceLabel, fingerprint);
 
   let inserted = 0;
   let rejected = 0;
   const parseStartedMs = performance.now();
-  db.run("BEGIN TRANSACTION");
-  try {
+  await runCsvIngestTransaction(db, stmts, async () => {
     await parseCsvTextWithRaw(csvText, settings.csvMapping, settings.csvSentinels, (pr) => {
-    const srcId = randomId("src");
-    insertSourceStmt.run([srcId, sessionId, pr.rowIndex + 1, "csv", "", now]);
-
-    const nctx = normaliseContextForSession(sessionId, "csv", srcId, now, now, sctx.startedAtMs, INGEST_RULES_VERSION, pr.rowIndex + 1);
-    nctx.lastEmitted = sctx.lastEmitted;
-    const rowId = randomId("ct");
-    const out = rawRowToCanonical(nctx, pr.row, rowId);
-    if (out.rejection) {
-      rejected += 1;
-      insertRejected(
-        db,
-        sessionId,
-        srcId,
-        out.rejection.stage,
-        out.rejection.reasonCode,
-        out.rejection.detail ?? null,
-        pr.rawLine.slice(0, 500),
-        insertRejectedStmt
-      );
-      sctx.lastEmitted = nctx.lastEmitted;
-      return;
-    }
-    if (out.row) {
-      out.row.sequenceIndex = pr.rowIndex;
-      const ok = upsertCanonical(db, out.row, insertCanonicalStmt);
-      if (ok) {
-        inserted += 1;
-        updateLastEmitted(nctx, out.row);
-      } else {
-        rejected += 1;
-        insertRejected(db, sessionId, srcId, "dedupe", "dedup_exact_same_key", "session+dedup_key", null, insertRejectedStmt);
-      }
-      sctx.lastEmitted = nctx.lastEmitted;
-    }
+      const d = applyParsedCsvRow(db, sessionId, now, sctx, pr, stmts);
+      inserted += d.inserted;
+      rejected += d.rejected;
     });
-    db.run("COMMIT");
-  } catch (err) {
-    db.run("ROLLBACK");
-    throw err;
-  } finally {
-    insertSourceStmt.free();
-    insertRejectedStmt.free();
-    insertCanonicalStmt.free();
-  }
+  });
   const parseMs = performance.now() - parseStartedMs;
-
-  const finalizeStartedMs = performance.now();
-  refreshSurveyStationsForSession(db, sessionId, settings);
-  schedulePersistIngestDb();
-  const finalizeMs = performance.now() - finalizeStartedMs;
-  return {
-    sessionId,
-    insertedRows: inserted,
-    rejected,
-    parseMs,
-    finalizeMs,
-    totalMs: performance.now() - totalStartedMs
-  };
+  const finalizeMs = finalizeCsvIngestSession(db, sessionId, settings);
+  return ingestCsvTimingResult(sessionId, inserted, rejected, parseMs, finalizeMs, totalStartedMs);
 }
 
 export async function ingestCsvChunks(
@@ -306,117 +403,33 @@ export async function ingestCsvChunks(
 ): Promise<IngestCsvResult> {
   const db = await getIngestDb();
   const totalStartedMs = performance.now();
-  const now = Date.now();
-  const sessionId = randomId("ses");
-  db.run(
-    `INSERT INTO ingest_sessions (id, well_id, source_type, source_label, started_at_ms, ended_at_ms, ingest_rules_version, content_fingerprint, created_at_ms)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
-    [sessionId, DEFAULT_WELL_ID, "csv", sourceLabel, now, now, INGEST_RULES_VERSION, null, now]
-  );
-  const sctx = { lastEmitted: null, startedAtMs: now };
-  sessionCtxById.set(sessionId, sctx);
-  const insertSourceStmt = db.prepare(
-    `INSERT INTO source_records (id, session_id, source_ordinal, source_type, raw_payload, parsed_at_ms)
-     VALUES (?,?,?,?,?,?)`
-  );
-  const insertRejectedStmt = db.prepare(
-    `INSERT INTO rejected_records (id, session_id, source_record_id, stage, reason_code, detail, raw_snippet, created_at_ms)
-     VALUES (?,?,?,?,?,?,?,?)`
-  );
-  const insertCanonicalStmt = db.prepare(
-    `INSERT INTO canonical_telemetry (
-      id, session_id, sequence_index, source_type, source_record_id,
-      event_time_ms, receive_time_ms, ingest_time_ms, timestamp_display, original_timestamp_raw,
-      bit_depth_m, hole_depth_m, block_position_m, hookload_kn,
-      rop_m_per_hr, rpm, torque,
-      pump_rate_1_lpm, pump_rate_2_lpm, pump_rate_3_lpm, pump_rate_total_lpm,
-      spp_kpa, wob_kn,
-      gx, gy, gz, bx, by, bz,
-      inc_deg, azi_deg, toolface_deg, near_bit_inc_deg,
-      quality_flags, dedup_key, provenance_json
-    ) VALUES (
-      ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
-    )`
-  );
+  const { sessionId, now, sctx, stmts } = startCsvIngestSession(db, sourceLabel, null);
 
   let inserted = 0;
   let rejected = 0;
   let rowsRead = 0;
   const parseStartedMs = performance.now();
-  db.run("BEGIN TRANSACTION");
-  try {
+  await runCsvIngestTransaction(db, stmts, async () => {
     await parseCsvChunksWithRaw(chunks, settings.csvMapping, settings.csvSentinels, (pr) => {
-    rowsRead += 1;
-    const srcId = randomId("src");
-    insertSourceStmt.run([srcId, sessionId, pr.rowIndex + 1, "csv", "", now]);
-
-    const nctx = normaliseContextForSession(sessionId, "csv", srcId, now, now, sctx.startedAtMs, INGEST_RULES_VERSION, pr.rowIndex + 1);
-    nctx.lastEmitted = sctx.lastEmitted;
-    const rowId = randomId("ct");
-    const out = rawRowToCanonical(nctx, pr.row, rowId);
-    if (out.rejection) {
-      rejected += 1;
-      insertRejected(
-        db,
-        sessionId,
-        srcId,
-        out.rejection.stage,
-        out.rejection.reasonCode,
-        out.rejection.detail ?? null,
-        pr.rawLine.slice(0, 500),
-        insertRejectedStmt
-      );
-      sctx.lastEmitted = nctx.lastEmitted;
+      rowsRead += 1;
+      const d = applyParsedCsvRow(db, sessionId, now, sctx, pr, stmts);
+      inserted += d.inserted;
+      rejected += d.rejected;
       if (onProgress && rowsRead % 1000 === 0) {
         onProgress({ phase: "parsing", rowsRead, insertedRows: inserted, rejectedRows: rejected });
       }
-      return;
-    }
-    if (out.row) {
-      out.row.sequenceIndex = pr.rowIndex;
-      const ok = upsertCanonical(db, out.row, insertCanonicalStmt);
-      if (ok) {
-        inserted += 1;
-        updateLastEmitted(nctx, out.row);
-      } else {
-        rejected += 1;
-        insertRejected(db, sessionId, srcId, "dedupe", "dedup_exact_same_key", "session+dedup_key", null, insertRejectedStmt);
-      }
-      sctx.lastEmitted = nctx.lastEmitted;
-    }
-    if (onProgress && rowsRead % 1000 === 0) {
-      onProgress({ phase: "parsing", rowsRead, insertedRows: inserted, rejectedRows: rejected });
-    }
     });
-    db.run("COMMIT");
-  } catch (err) {
-    db.run("ROLLBACK");
-    throw err;
-  } finally {
-    insertSourceStmt.free();
-    insertRejectedStmt.free();
-    insertCanonicalStmt.free();
-  }
+  });
   const parseMs = performance.now() - parseStartedMs;
 
   if (onProgress) {
     onProgress({ phase: "finalizing", rowsRead, insertedRows: inserted, rejectedRows: rejected });
   }
-  const finalizeStartedMs = performance.now();
-  refreshSurveyStationsForSession(db, sessionId, settings);
-  schedulePersistIngestDb();
-  const finalizeMs = performance.now() - finalizeStartedMs;
-  return {
-    sessionId,
-    insertedRows: inserted,
-    rejected,
-    parseMs,
-    finalizeMs,
-    totalMs: performance.now() - totalStartedMs
-  };
+  const finalizeMs = finalizeCsvIngestSession(db, sessionId, settings);
+  return ingestCsvTimingResult(sessionId, inserted, rejected, parseMs, finalizeMs, totalStartedMs);
 }
 
-export interface IngestWitsFramesResult {
+interface IngestWitsFramesResult {
   sessionId: string;
   insertedRows: number;
   rejected: number;
@@ -495,7 +508,7 @@ export async function ingestWitsMergedFrames(
   return { sessionId, insertedRows: inserted, rejected };
 }
 
-export async function loadPipelineInputsFromStore(sessionId: string): Promise<PipelineInputRow[]> {
+async function loadPipelineInputsFromStore(sessionId: string): Promise<PipelineInputRow[]> {
   const db = await getIngestDb();
   const st = db.prepare(`
     SELECT
@@ -585,30 +598,7 @@ export async function loadPipelineInputsFromStore(sessionId: string): Promise<Pi
 
 export async function runDownstreamFromStore(settings: AppSettings, sessionId: string): Promise<ProcessResult> {
   const inputs = await loadPipelineInputsFromStore(sessionId);
-  const rawRows = inputs.map((p) => ({
-    rowIndex: p.rowIndex,
-    timestamp: p.timestamp,
-    holeDepthM: p.holeDepthM,
-    bitDepthM: p.bitDepthM,
-    ropMPerHr: p.ropMPerHr,
-    rpm: p.rpm,
-    torque: p.torque,
-    pumpRate1Lpm: p.pumpRate1Lpm,
-    pumpRate2Lpm: p.pumpRate2Lpm,
-    pumpRate3Lpm: p.pumpRate3Lpm,
-    pumpRateTotalLpm: p.pumpRateTotalLpm,
-    gx: p.gx,
-    gy: p.gy,
-    gz: p.gz,
-    bx: p.bx,
-    by: p.by,
-    bz: p.bz,
-    incDeg: p.incDeg,
-    aziDeg: p.aziDeg,
-    toolfaceDeg: p.toolfaceDeg,
-    nearBitIncDeg: p.nearBitIncDeg,
-    source: p.source
-  }));
+  const rawRows = inputs.map(pipelineInputToRawRow);
   return processRows(settings, rawRows);
 }
 

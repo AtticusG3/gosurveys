@@ -15,10 +15,34 @@ import (
 	"github.com/kevynwatkins/gosurveys/closedloop/promotion"
 	"github.com/kevynwatkins/gosurveys/closedloop/replay"
 	"github.com/kevynwatkins/gosurveys/closedloop/reports"
+	"github.com/kevynwatkins/gosurveys/closedloop/residuals"
 	"github.com/kevynwatkins/gosurveys/closedloop/scoring"
 	"github.com/kevynwatkins/gosurveys/closedloop/truth"
 	"github.com/kevynwatkins/gosurveys/closedloop/types"
 )
+
+// evalOptions configures optional post-processing for closed-loop evaluation (offline only).
+type evalOptions struct {
+	residualMode string  // "none" or "linear"
+	residualGain float64 // (0,1] for linear mean residual; default 0.5
+}
+
+func evalOptsNone() evalOptions {
+	return evalOptions{residualMode: "none", residualGain: 0.5}
+}
+
+func parseResidualMode(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "linear":
+		return "linear"
+	default:
+		return "none"
+	}
+}
+
+func promotionRequiresGuard(st types.PromotionStatus) bool {
+	return st == types.StatusApproved || st == types.StatusActive
+}
 
 type closedloopState struct {
 	mu            sync.Mutex
@@ -174,8 +198,10 @@ func (s *closedloopState) handleEvaluate(w http.ResponseWriter, r *http.Request)
 	}
 
 	var req struct {
-		DatasetID     string             `json:"datasetId"`
+		DatasetID     string               `json:"datasetId"`
 		OverlayConfig *types.OverlayConfig `json:"overlayConfig"`
+		ResidualMode  string               `json:"residualMode"`
+		ResidualGain  float64              `json:"residualGain"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_json"})
@@ -192,11 +218,22 @@ func (s *closedloopState) handleEvaluate(w http.ResponseWriter, r *http.Request)
 	wells := s.datasetWells[req.DatasetID]
 	s.mu.Unlock()
 
-	score := runEvaluation(manifest, wells, req.OverlayConfig)
+	opts := evalOptions{
+		residualMode: parseResidualMode(req.ResidualMode),
+		residualGain: req.ResidualGain,
+	}
+	score := runEvaluation(manifest, wells, req.OverlayConfig, opts)
+
+	if req.OverlayConfig == nil && opts.residualMode == "none" {
+		s.mu.Lock()
+		s.baselineScore = &score
+		s.mu.Unlock()
+	}
+
 	writeJSON(w, http.StatusOK, score)
 }
 
-func runEvaluation(manifest types.DatasetManifest, wells []types.WellRecord, overlay *types.OverlayConfig) types.ScoreResult {
+func runEvaluation(manifest types.DatasetManifest, wells []types.WellRecord, overlay *types.OverlayConfig, opts evalOptions) types.ScoreResult {
 	cfg := replay.HarnessConfig{}
 	if overlay != nil {
 		cfg.Overlay = overlay
@@ -220,7 +257,27 @@ func runEvaluation(manifest types.DatasetManifest, wells []types.WellRecord, ove
 		configID = overlay.ID
 	}
 	runID := fmt.Sprintf("eval-%d", time.Now().UnixNano())
-	return scoring.Score(allMatches, manifest.ID, configID, runID, scoring.DefaultConfig())
+
+	matches := allMatches
+	if opts.residualMode == "linear" && len(allMatches) > 0 {
+		gain := opts.residualGain
+		if gain <= 0 || gain > 1 {
+			gain = 0.5
+		}
+		m := residuals.NewLinearResidualModel("linear-"+runID, gain)
+		if err := m.Train(allMatches); err == nil && m.Enabled() {
+			if cm, err := residuals.CorrectedMatches(allMatches, m); err == nil {
+				matches = cm
+				if configID != "" {
+					configID = configID + "|residual=linear"
+				} else {
+					configID = "residual=linear"
+				}
+			}
+		}
+	}
+
+	return scoring.Score(matches, manifest.ID, configID, runID, scoring.DefaultConfig())
 }
 
 // POST /api/closedloop/optimize
@@ -253,8 +310,19 @@ func (s *closedloopState) handleOptimize(w http.ResponseWriter, r *http.Request)
 	wells := s.datasetWells[req.DatasetID]
 	s.mu.Unlock()
 
+	s.mu.Lock()
+	basePtr := s.baselineScore
+	s.mu.Unlock()
+	if basePtr == nil {
+		baseScore := runEvaluation(manifest, wells, nil, evalOptsNone())
+		basePtr = &baseScore
+		s.mu.Lock()
+		s.baselineScore = basePtr
+		s.mu.Unlock()
+	}
+
 	evalFn := func(overlay types.OverlayConfig) (types.ScoreResult, error) {
-		return runEvaluation(manifest, wells, &overlay), nil
+		return runEvaluation(manifest, wells, &overlay, evalOptsNone()), nil
 	}
 
 	var strat optimizer.Strategy
@@ -300,6 +368,7 @@ func (s *closedloopState) handleOptimize(w http.ResponseWriter, r *http.Request)
 			ScoringVersion: scoring.Version,
 			OverlayConfig:  best.Config,
 			Score:          best.Score,
+			BaselineScore:  basePtr,
 			RuntimeMs:      time.Since(now).Milliseconds(),
 			Status:         types.StatusEvaluated,
 			CreatedAt:      time.Now().UTC(),
@@ -361,7 +430,8 @@ func (s *closedloopState) handlePromote(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	var req struct {
-		Status string `json:"status"`
+		Status            string `json:"status"`
+		EnforceGuardrails *bool  `json:"enforceGuardrails"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_json"})
@@ -375,7 +445,20 @@ func (s *closedloopState) handlePromote(w http.ResponseWriter, r *http.Request, 
 	}
 
 	newStatus := types.PromotionStatus(req.Status)
-	decision := promotion.EvaluateForPromotion(c, types.DefaultGuardrails())
+	decision := promotion.EvaluateForPromotion(c)
+	enforceGuardrails := true
+	if req.EnforceGuardrails != nil {
+		enforceGuardrails = *req.EnforceGuardrails
+	}
+
+	if enforceGuardrails && promotionRequiresGuard(newStatus) && !decision.Allowed {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"ok":       false,
+			"decision": decision,
+			"error":    "promotion_guard_failed",
+		})
+		return
+	}
 
 	if err := s.registry.UpdateStatus(id, newStatus); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -419,7 +502,7 @@ func (s *closedloopState) handleCompare(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		wells := s.datasetWells[c.DatasetID]
-		baseScore := runEvaluation(manifest, wells, nil)
+		baseScore := runEvaluation(manifest, wells, nil, evalOptsNone())
 		baseline = &baseScore
 		s.mu.Lock()
 		s.baselineScore = baseline

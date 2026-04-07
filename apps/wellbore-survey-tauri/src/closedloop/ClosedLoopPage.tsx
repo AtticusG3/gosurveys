@@ -1,14 +1,27 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  BarElement,
+  CategoryScale,
+  Chart as ChartJS,
+  Legend,
+  LinearScale,
+  Tooltip,
+  type ChartOptions,
+} from "chart.js";
+import { Bar } from "react-chartjs-2";
 import {
   compareCandidate,
   fetchClosedLoopStatus,
-  generateSyntheticDataset,
   listCandidates,
   listDatasets,
   promoteCandidate,
+  registerDataset,
   runEvaluation,
   runOptimization,
+  type ClosedLoopDatasetRegistrationRequest,
+  type ClosedLoopDatasetRow,
 } from "./api";
+import type { ComputedRow } from "../data/types";
 import type {
   CandidateRecord,
   ClosedLoopStatus,
@@ -19,8 +32,11 @@ import type {
   ScoreResult,
 } from "./types";
 
+ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip, Legend);
+
 interface Props {
   bridgeUrl: string;
+  rows: ComputedRow[];
 }
 
 const STATUS_COLORS: Record<PromotionStatus, string> = {
@@ -93,6 +109,40 @@ function InlineError({ message }: { message: string | null }) {
     >
       {message}
     </div>
+  );
+}
+
+function ScrollableTableDetails({ summary, children }: { summary: string; children: ReactNode }) {
+  return (
+    <details style={{ marginTop: 8 }}>
+      <summary style={{ cursor: "pointer", fontSize: 12, color: "#9cb0cf" }}>{summary}</summary>
+      <div className="grid-wrap" style={{ maxHeight: 260, marginTop: 4 }}>
+        {children}
+      </div>
+    </details>
+  );
+}
+
+function PanelTableSection(props: {
+  title: string;
+  count: number;
+  emptyMessage: string;
+  isEmpty: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <details open className="panel" style={{ marginBottom: 12 }}>
+      <summary style={{ cursor: "pointer", fontSize: 14, fontWeight: 600, color: "#dde6f6" }}>
+        {props.title} ({props.count})
+      </summary>
+      {props.isEmpty ? (
+        <p style={{ fontSize: 12, color: "#8899b5" }}>{props.emptyMessage}</p>
+      ) : (
+        <div className="grid-wrap" style={{ marginTop: 8 }}>
+          <table className="data-table">{props.children}</table>
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -182,7 +232,7 @@ function DeltaMetricsTable({
   );
 }
 
-export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
+export function ClosedLoopPage({ bridgeUrl, rows }: Props): JSX.Element {
   const [status, setStatus] = useState<ClosedLoopStatus | null>(null);
   const [datasets, setDatasets] = useState<DatasetManifest[]>([]);
   const [candidates, setCandidates] = useState<CandidateRecord[]>([]);
@@ -190,6 +240,7 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
   const [baselineScore, setBaselineScore] = useState<ScoreResult | null>(null);
   const [optimStrategy, setOptimStrategy] = useState<"grid" | "random">("grid");
   const [maxIter, setMaxIter] = useState(50);
+  const [baselineUseLinearResidual, setBaselineUseLinearResidual] = useState(false);
   const [optimResult, setOptimResult] = useState<{
     runId: string;
     status: string;
@@ -199,6 +250,12 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
   const [comparison, setComparison] = useState<ComparisonReport | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sidetrackSelection, setSidetrackSelection] = useState<string>("all");
+  const [rangeStartRow, setRangeStartRow] = useState<string>("");
+  const [rangeEndRow, setRangeEndRow] = useState<string>("");
+  const [datasetName, setDatasetName] = useState<string>("");
+  const [datasetDescription, setDatasetDescription] = useState<string>("");
+  const [enforcePromotionGuardrails, setEnforcePromotionGuardrails] = useState(true);
 
   const clearError = () => setError(null);
 
@@ -225,15 +282,119 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
     void loadAll();
   }, [bridgeUrl]);
 
-  const handleGenerateDataset = async () => {
+  const sidetrackIds = Array.from(new Set(rows.map((r) => r.sidetrackId))).sort((a, b) => a - b);
+
+  const handleCreateDatasetFromRows = async () => {
     clearError();
-    setLoading("Generating synthetic dataset...");
+    setLoading("Creating dataset from imported data...");
     try {
-      const ds = await generateSyntheticDataset(bridgeUrl);
-      setDatasets((prev) => [...prev, ds]);
-      setSelectedDatasetId(ds.id);
+      const startRow = rangeStartRow.trim() === "" ? null : Number.parseInt(rangeStartRow, 10);
+      const endRow = rangeEndRow.trim() === "" ? null : Number.parseInt(rangeEndRow, 10);
+      if (startRow !== null && !Number.isFinite(startRow)) {
+        throw new Error("invalid_start_row");
+      }
+      if (endRow !== null && !Number.isFinite(endRow)) {
+        throw new Error("invalid_end_row");
+      }
+      if (startRow !== null && endRow !== null && startRow > endRow) {
+        throw new Error("start_row_gt_end_row");
+      }
+
+      const sidetrackId = sidetrackSelection === "all" ? null : Number.parseInt(sidetrackSelection, 10);
+      const withinSidetrack = sidetrackId === null
+        ? rows
+        : rows.filter((r) => r.sidetrackId === sidetrackId);
+      const withinRange = withinSidetrack.filter((r) => {
+        if (startRow !== null && r.rowIndex < startRow) return false;
+        if (endRow !== null && r.rowIndex > endRow) return false;
+        return true;
+      });
+
+      const mappedRows: ClosedLoopDatasetRow[] = [];
+      for (const row of withinRange) {
+        const md = row.md;
+        const tvd = row.tvd;
+        const ns = row.ns;
+        const ew = row.ew;
+        const inc = row.incComputedDeg ?? row.incDeg;
+        const azi = row.aziComputedDeg ?? row.aziDeg;
+        if (
+          md === null || tvd === null || ns === null || ew === null || inc === null || azi === null ||
+          !Number.isFinite(md) || !Number.isFinite(tvd) || !Number.isFinite(ns) || !Number.isFinite(ew) ||
+          !Number.isFinite(inc) || !Number.isFinite(azi)
+        ) {
+          continue;
+        }
+
+        const tsMs = Number.isFinite(Date.parse(row.timestamp)) ? Date.parse(row.timestamp) : row.rowIndex * 1000;
+        mappedRows.push({
+          timestampMs: tsMs,
+          md,
+          inc,
+          azi,
+          tvd,
+          ns,
+          ew,
+          bitDepthM: row.bitDepthM ?? md,
+          holeDepthM: row.holeDepthM ?? md,
+          gx: row.gx ?? 0,
+          gy: row.gy ?? 0,
+          gz: row.gz ?? 0,
+          bx: row.bx ?? 0,
+          by: row.by ?? 0,
+          bz: row.bz ?? 0,
+          rpm: row.rpm ?? 0,
+          ropMPerHr: row.ropMPerHr ?? 0,
+          dlsDeg30m: 0,
+          toolfaceDeg: row.tfComputedDeg ?? row.toolfaceDeg ?? 0,
+          isSurvey: row.surveyAccepted,
+          qualityFlag: row.surveyAccepted ? "survey_accepted" : "computed",
+        });
+      }
+
+      if (mappedRows.length === 0) {
+        throw new Error("no_mappable_rows_in_selection");
+      }
+
+      const surveyCount = mappedRows.reduce((n, r) => n + (r.isSurvey ? 1 : 0), 0);
+      if (surveyCount < 2) {
+        throw new Error("selection_needs_at_least_two_surveys");
+      }
+
+      const nowIso = new Date().toISOString();
+      const sidetrackLabel = sidetrackId === null ? "all-sidetracks" : `sidetrack-${sidetrackId}`;
+      const req: ClosedLoopDatasetRegistrationRequest = {
+        manifest: {
+          name:
+            datasetName.trim() !== ""
+              ? datasetName.trim()
+              : `Imported ${sidetrackLabel} rows-${mappedRows[0].md.toFixed(1)}-${mappedRows[mappedRows.length - 1].md.toFixed(1)}`,
+          description:
+            datasetDescription.trim() !== ""
+              ? datasetDescription.trim()
+              : `Built from computed rows (${sidetrackLabel})`,
+          version: `imported-${nowIso}`,
+          qualityStats: {
+            totalRows: withinRange.length,
+            validRows: mappedRows.length,
+            excludedRows: withinRange.length - mappedRows.length,
+            nullSentinel: 0,
+          },
+        },
+        wells: [
+          {
+            wellId: sidetrackLabel,
+            rows: mappedRows,
+          },
+        ],
+      };
+
+      const created = await registerDataset(bridgeUrl, req);
+      const ds = await listDatasets(bridgeUrl);
+      setDatasets(ds);
+      setSelectedDatasetId(created.id);
     } catch (err) {
-      setError(`Generate failed: ${String(err)}`);
+      setError(`Create dataset failed: ${String(err)}`);
     } finally {
       setLoading(null);
     }
@@ -244,7 +405,14 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
     clearError();
     setLoading("Running baseline evaluation...");
     try {
-      const score = await runEvaluation(bridgeUrl, selectedDatasetId);
+      const score = await runEvaluation(
+        bridgeUrl,
+        selectedDatasetId,
+        undefined,
+        baselineUseLinearResidual
+          ? { residualMode: "linear", residualGain: 0.5 }
+          : undefined,
+      );
       setBaselineScore(score);
     } catch (err) {
       setError(`Baseline eval failed: ${String(err)}`);
@@ -293,7 +461,7 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
     clearError();
     setLoading(`Promoting to ${newStatus}...`);
     try {
-      const result = await promoteCandidate(bridgeUrl, candidateId, newStatus);
+      const result = await promoteCandidate(bridgeUrl, candidateId, newStatus, enforcePromotionGuardrails);
       if (!result.ok || !result.decision.allowed) {
         setError(
           `Promotion blocked: ${result.decision.reasons.join("; ")}`,
@@ -309,6 +477,49 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
   };
 
   const selectedCandidate = candidates.find((c) => c.id === selectedCandidateId) ?? null;
+  const improvementChartLabels = [
+    "Mean Pos",
+    "RMS Pos",
+    "P95 Pos",
+    "Mean TVD",
+    "Mean Inc",
+    "Mean Azi",
+  ];
+  const improvementChartData = comparison
+    ? [
+        -comparison.metricDeltas.meanPositionalErrorM,
+        -comparison.metricDeltas.rmsPositionalErrorM,
+        -comparison.metricDeltas.p95PositionalErrorM,
+        -comparison.metricDeltas.meanTvdErrorM,
+        -comparison.metricDeltas.meanIncErrorDeg,
+        -comparison.metricDeltas.meanAziErrorDeg,
+      ]
+    : [];
+  const improvementBarColors = improvementChartData.map((v) =>
+    v > 0 ? "rgba(107, 204, 138, 0.75)" : v < 0 ? "rgba(232, 114, 114, 0.75)" : "rgba(136, 153, 181, 0.75)",
+  );
+  const improvementChartOptions: ChartOptions<"bar"> = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        callbacks: {
+          label: (ctx) => `Improvement: ${fmtN(ctx.raw as number, 4)} (candidate - baseline inverted)`,
+        },
+      },
+    },
+    scales: {
+      x: {
+        ticks: { color: "#b9c8df" },
+        grid: { color: "rgba(120, 140, 170, 0.2)" },
+      },
+      y: {
+        ticks: { color: "#b9c8df" },
+        grid: { color: "rgba(120, 140, 170, 0.2)" },
+      },
+    },
+  };
 
   return (
     <div>
@@ -336,9 +547,9 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
         </summary>
         <p style={{ fontSize: 12, color: "#8899b5", margin: "8px 0" }}>
           Offline optimisation of projection logic using historical ground-truth data.
-          Generate or register datasets, run baseline evaluations, search for better
-          configurations, compare candidates against the baseline, and promote winning
-          configs through a gated approval workflow.
+          Build datasets from imported computed rows (sidetrack and row-range selection),
+          run baseline evaluations, search for better configurations, compare candidates
+          against the baseline, and promote winning configs through a gated workflow.
         </p>
         {status && (
           <table className="data-table" style={{ maxWidth: 480 }}>
@@ -366,88 +577,140 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
             </tbody>
           </table>
         )}
-        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <button onClick={() => void handleGenerateDataset()} disabled={loading !== null}>
-            Generate Synthetic Dataset
-          </button>
-          <button onClick={() => void loadAll()} disabled={loading !== null}>
-            Refresh
-          </button>
+        <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+            <label style={{ fontSize: 12 }}>
+              Sidetrack
+              <select
+                value={sidetrackSelection}
+                onChange={(e) => setSidetrackSelection(e.target.value)}
+                style={{ marginTop: 2 }}
+              >
+                <option value="all">All sidetracks</option>
+                {sidetrackIds.map((sid) => (
+                  <option key={sid} value={String(sid)}>
+                    Sidetrack {sid}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ fontSize: 12 }}>
+              Start Row (optional)
+              <input
+                type="number"
+                value={rangeStartRow}
+                onChange={(e) => setRangeStartRow(e.target.value)}
+                style={{ width: 110, marginTop: 2 }}
+              />
+            </label>
+            <label style={{ fontSize: 12 }}>
+              End Row (optional)
+              <input
+                type="number"
+                value={rangeEndRow}
+                onChange={(e) => setRangeEndRow(e.target.value)}
+                style={{ width: 110, marginTop: 2 }}
+              />
+            </label>
+            <label style={{ fontSize: 12 }}>
+              Dataset Name (optional)
+              <input
+                type="text"
+                value={datasetName}
+                onChange={(e) => setDatasetName(e.target.value)}
+                style={{ width: 240, marginTop: 2 }}
+              />
+            </label>
+            <label style={{ fontSize: 12 }}>
+              Description (optional)
+              <input
+                type="text"
+                value={datasetDescription}
+                onChange={(e) => setDatasetDescription(e.target.value)}
+                style={{ width: 260, marginTop: 2 }}
+              />
+            </label>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={() => void handleCreateDatasetFromRows()} disabled={loading !== null || rows.length === 0}>
+              Create Dataset From Imported Data
+            </button>
+            <button onClick={() => void loadAll()} disabled={loading !== null}>
+              Refresh
+            </button>
+          </div>
         </div>
       </details>
 
       {/* 2. Datasets Section */}
-      <details open className="panel" style={{ marginBottom: 12 }}>
-        <summary style={{ cursor: "pointer", fontSize: 14, fontWeight: 600, color: "#dde6f6" }}>
-          Datasets ({datasets.length})
-        </summary>
-        {datasets.length === 0 ? (
-          <p style={{ fontSize: 12, color: "#8899b5" }}>
-            No datasets registered. Generate a synthetic dataset to begin.
-          </p>
-        ) : (
-          <div className="grid-wrap" style={{ marginTop: 8 }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Select</th>
-                  <th>ID</th>
-                  <th>Name</th>
-                  <th>Wells</th>
-                  <th>Rows</th>
-                  <th>Valid</th>
-                  <th>Excluded</th>
-                  <th>Version</th>
-                  <th>Created</th>
-                </tr>
-              </thead>
-              <tbody>
-                {datasets.map((ds) => (
-                  <tr
-                    key={ds.id}
-                    style={{
-                      background:
-                        ds.id === selectedDatasetId ? "rgba(107,155,209,0.12)" : undefined,
-                    }}
-                  >
-                    <td>
-                      <input
-                        type="radio"
-                        name="cl-dataset"
-                        checked={ds.id === selectedDatasetId}
-                        onChange={() => setSelectedDatasetId(ds.id)}
-                      />
-                    </td>
-                    <td style={{ fontFamily: "Consolas, monospace", fontSize: 11 }}>
-                      {ds.id.slice(0, 8)}
-                    </td>
-                    <td>{ds.name}</td>
-                    <td>{ds.wellCount}</td>
-                    <td>{ds.rowCount}</td>
-                    <td>{ds.qualityStats.validRows}</td>
-                    <td>{ds.qualityStats.excludedRows}</td>
-                    <td>{ds.version}</td>
-                    <td>{fmtDate(ds.createdAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </details>
+      <PanelTableSection
+        title="Datasets"
+        count={datasets.length}
+        emptyMessage="No datasets registered. Create one from imported computed rows."
+        isEmpty={datasets.length === 0}
+      >
+        <thead>
+          <tr>
+            <th>Select</th>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Wells</th>
+            <th>Rows</th>
+            <th>Valid</th>
+            <th>Excluded</th>
+            <th>Version</th>
+            <th>Created</th>
+          </tr>
+        </thead>
+        <tbody>
+          {datasets.map((ds) => (
+            <tr
+              key={ds.id}
+              style={{
+                background: ds.id === selectedDatasetId ? "rgba(107,155,209,0.12)" : undefined,
+              }}
+            >
+              <td>
+                <input
+                  type="radio"
+                  name="cl-dataset"
+                  checked={ds.id === selectedDatasetId}
+                  onChange={() => setSelectedDatasetId(ds.id)}
+                />
+              </td>
+              <td style={{ fontFamily: "Consolas, monospace", fontSize: 11 }}>{ds.id.slice(0, 8)}</td>
+              <td>{ds.name}</td>
+              <td>{ds.wellCount}</td>
+              <td>{ds.rowCount}</td>
+              <td>{ds.qualityStats.validRows}</td>
+              <td>{ds.qualityStats.excludedRows}</td>
+              <td>{ds.version}</td>
+              <td>{fmtDate(ds.createdAt)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </PanelTableSection>
 
       {/* 3. Baseline Evaluation Section */}
       <details open className="panel" style={{ marginBottom: 12 }}>
         <summary style={{ cursor: "pointer", fontSize: 14, fontWeight: 600, color: "#dde6f6" }}>
           Baseline Evaluation
         </summary>
-        <div style={{ marginTop: 8, display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ marginTop: 8, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
           <button
             onClick={() => void handleRunBaseline()}
             disabled={!selectedDatasetId || loading !== null}
           >
             Run Baseline Evaluation
           </button>
+          <label style={{ fontSize: 12, color: "#9cb0cf", display: "flex", gap: 6, alignItems: "center" }}>
+            <input
+              type="checkbox"
+              checked={baselineUseLinearResidual}
+              onChange={(e) => setBaselineUseLinearResidual(e.target.checked)}
+            />
+            Offline linear residual (train mean correction on matches, then re-score)
+          </label>
           {!selectedDatasetId && (
             <span style={{ fontSize: 11, color: "#8899b5" }}>Select a dataset first</span>
           )}
@@ -472,39 +735,34 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
 
             {/* Slice metrics */}
             {baselineScore.sliceMetrics.length > 0 && (
-              <details style={{ marginTop: 8 }}>
-                <summary style={{ cursor: "pointer", fontSize: 12, color: "#9cb0cf" }}>
-                  Slice Metrics ({baselineScore.sliceMetrics.length})
-                </summary>
-                <div className="grid-wrap" style={{ maxHeight: 260, marginTop: 4 }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Slice</th>
-                        <th>Matches</th>
-                        <th>Mean Pos (m)</th>
-                        <th>RMS Pos (m)</th>
-                        <th>Mean TVD (m)</th>
-                        <th>Mean Inc (deg)</th>
-                        <th>Mean Azi (deg)</th>
+              <ScrollableTableDetails summary={`Slice Metrics (${baselineScore.sliceMetrics.length})`}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Slice</th>
+                      <th>Matches</th>
+                      <th>Mean Pos (m)</th>
+                      <th>RMS Pos (m)</th>
+                      <th>Mean TVD (m)</th>
+                      <th>Mean Inc (deg)</th>
+                      <th>Mean Azi (deg)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {baselineScore.sliceMetrics.map((s) => (
+                      <tr key={s.sliceName}>
+                        <td>{s.sliceName}</td>
+                        <td>{s.matchCount}</td>
+                        <td>{fmtN(s.meanPositionalErrorM, 4)}</td>
+                        <td>{fmtN(s.rmsPositionalErrorM, 4)}</td>
+                        <td>{fmtN(s.meanTvdErrorM, 4)}</td>
+                        <td>{fmtN(s.meanIncErrorDeg, 4)}</td>
+                        <td>{fmtN(s.meanAziErrorDeg, 4)}</td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {baselineScore.sliceMetrics.map((s) => (
-                        <tr key={s.sliceName}>
-                          <td>{s.sliceName}</td>
-                          <td>{s.matchCount}</td>
-                          <td>{fmtN(s.meanPositionalErrorM, 4)}</td>
-                          <td>{fmtN(s.rmsPositionalErrorM, 4)}</td>
-                          <td>{fmtN(s.meanTvdErrorM, 4)}</td>
-                          <td>{fmtN(s.meanIncErrorDeg, 4)}</td>
-                          <td>{fmtN(s.meanAziErrorDeg, 4)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </details>
+                    ))}
+                  </tbody>
+                </table>
+              </ScrollableTableDetails>
             )}
 
             {/* Tail risk */}
@@ -648,67 +906,56 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
       </details>
 
       {/* 5. Candidate List Section */}
-      <details open className="panel" style={{ marginBottom: 12 }}>
-        <summary style={{ cursor: "pointer", fontSize: 14, fontWeight: 600, color: "#dde6f6" }}>
-          Candidates ({candidates.length})
-        </summary>
-        {candidates.length === 0 ? (
-          <p style={{ fontSize: 12, color: "#8899b5" }}>
-            No candidates. Run an optimisation to generate candidates.
-          </p>
-        ) : (
-          <div className="grid-wrap" style={{ marginTop: 8 }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Status</th>
-                  <th>Overall Score</th>
-                  <th>Mean Error (m)</th>
-                  <th>Runtime (ms)</th>
-                  <th>Created</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {candidates.map((c) => (
-                  <tr
-                    key={c.id}
-                    style={{
-                      background:
-                        c.id === selectedCandidateId ? "rgba(107,155,209,0.12)" : undefined,
-                      cursor: "pointer",
-                    }}
-                    onClick={() => void handleSelectCandidate(c.id)}
-                  >
-                    <td style={{ fontFamily: "Consolas, monospace", fontSize: 11 }}>
-                      {c.id.slice(0, 8)}
-                    </td>
-                    <td>
-                      <StatusBadge status={c.status} />
-                    </td>
-                    <td>{fmtN(c.score.overallScore, 4)}</td>
-                    <td>{fmtN(c.score.metrics.meanPositionalErrorM, 4)}</td>
-                    <td>{c.runtimeMs}</td>
-                    <td>{fmtDate(c.createdAt)}</td>
-                    <td>
-                      <button
-                        style={{ padding: "2px 6px", fontSize: 11 }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleSelectCandidate(c.id);
-                        }}
-                      >
-                        Compare
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </details>
+      <PanelTableSection
+        title="Candidates"
+        count={candidates.length}
+        emptyMessage="No candidates. Run an optimisation to generate candidates."
+        isEmpty={candidates.length === 0}
+      >
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Status</th>
+            <th>Overall Score</th>
+            <th>Mean Error (m)</th>
+            <th>Runtime (ms)</th>
+            <th>Created</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {candidates.map((c) => (
+            <tr
+              key={c.id}
+              style={{
+                background: c.id === selectedCandidateId ? "rgba(107,155,209,0.12)" : undefined,
+                cursor: "pointer",
+              }}
+              onClick={() => void handleSelectCandidate(c.id)}
+            >
+              <td style={{ fontFamily: "Consolas, monospace", fontSize: 11 }}>{c.id.slice(0, 8)}</td>
+              <td>
+                <StatusBadge status={c.status} />
+              </td>
+              <td>{fmtN(c.score.overallScore, 4)}</td>
+              <td>{fmtN(c.score.metrics.meanPositionalErrorM, 4)}</td>
+              <td>{c.runtimeMs}</td>
+              <td>{fmtDate(c.createdAt)}</td>
+              <td>
+                <button
+                  style={{ padding: "2px 6px", fontSize: 11 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSelectCandidate(c.id);
+                  }}
+                >
+                  Compare
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </PanelTableSection>
 
       {/* 6. Candidate Comparison Section */}
       {comparison && selectedCandidate && (
@@ -756,6 +1003,34 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
             </div>
 
             {/* Delta metrics */}
+            <div style={{ marginBottom: 10 }}>
+              <h4 style={{ margin: "6px 0", fontSize: 12, color: "#9cb0cf" }}>Improvement Chart</h4>
+              <div
+                style={{
+                  height: 220,
+                  border: "1px solid #2d3a52",
+                  borderRadius: 6,
+                  padding: 8,
+                  background: "#111923",
+                }}
+              >
+                <Bar
+                  options={improvementChartOptions}
+                  data={{
+                    labels: improvementChartLabels,
+                    datasets: [
+                      {
+                        label: "Improvement (higher is better)",
+                        data: improvementChartData,
+                        backgroundColor: improvementBarColors,
+                        borderColor: improvementBarColors,
+                        borderWidth: 1,
+                      },
+                    ],
+                  }}
+                />
+              </div>
+            </div>
             <DeltaMetricsTable
               baseline={comparison.baselineScore.metrics}
               candidate={comparison.candidateScore.metrics}
@@ -764,43 +1039,62 @@ export function ClosedLoopPage({ bridgeUrl }: Props): JSX.Element {
 
             {/* Slice comparisons */}
             {comparison.sliceComparisons.length > 0 && (
-              <details style={{ marginTop: 8 }}>
-                <summary style={{ cursor: "pointer", fontSize: 12, color: "#9cb0cf" }}>
-                  Slice Comparisons ({comparison.sliceComparisons.length})
-                </summary>
-                <div className="grid-wrap" style={{ maxHeight: 260, marginTop: 4 }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Slice</th>
-                        <th>Baseline Mean (m)</th>
-                        <th>Candidate Mean (m)</th>
-                        <th>Improvement</th>
+              <ScrollableTableDetails summary={`Slice Comparisons (${comparison.sliceComparisons.length})`}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Slice</th>
+                      <th>Baseline Mean (m)</th>
+                      <th>Candidate Mean (m)</th>
+                      <th>Improvement</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {comparison.sliceComparisons.map((s) => (
+                      <tr key={s.sliceName}>
+                        <td>{s.sliceName}</td>
+                        <td>{fmtN(s.baselineMeanErr, 4)}</td>
+                        <td>{fmtN(s.candidateMeanErr, 4)}</td>
+                        <td
+                          style={{
+                            color: s.improvement > 0 ? "#6bcc8a" : s.improvement < 0 ? "#e87272" : "#dde6f6",
+                          }}
+                        >
+                          {s.improvement > 0 ? "+" : ""}
+                          {fmtN(s.improvement, 2)}%
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {comparison.sliceComparisons.map((s) => (
-                        <tr key={s.sliceName}>
-                          <td>{s.sliceName}</td>
-                          <td>{fmtN(s.baselineMeanErr, 4)}</td>
-                          <td>{fmtN(s.candidateMeanErr, 4)}</td>
-                          <td
-                            style={{
-                              color: s.improvement > 0 ? "#6bcc8a" : s.improvement < 0 ? "#e87272" : "#dde6f6",
-                            }}
-                          >
-                            {s.improvement > 0 ? "+" : ""}
-                            {fmtN(s.improvement, 2)}%
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </details>
+                    ))}
+                  </tbody>
+                </table>
+              </ScrollableTableDetails>
             )}
 
             {/* Action buttons */}
+            <div
+              style={{
+                marginTop: 10,
+                marginBottom: 8,
+                padding: "8px 10px",
+                borderRadius: 6,
+                border: "1px solid #2d3a52",
+                background: "#121c28",
+              }}
+            >
+              <label style={{ fontSize: 12, color: "#c7d4ea", display: "flex", gap: 6, alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  checked={enforcePromotionGuardrails}
+                  onChange={(e) => setEnforcePromotionGuardrails(e.target.checked)}
+                />
+                Enforce promotion restrictions (guardrails + baseline improvement checks)
+              </label>
+              {!enforcePromotionGuardrails && (
+                <div style={{ marginTop: 6, fontSize: 11, color: "#e8a0a0" }}>
+                  Restrictions disabled. Approve/Active transitions can bypass guardrail failures.
+                </div>
+              )}
+            </div>
             <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
               <button
                 style={{ background: "rgba(107,204,138,0.15)", color: "#6bcc8a", borderColor: "#3a6b4a" }}

@@ -42,28 +42,12 @@ function parseCsvLine(line: string): string[] {
   return out;
 }
 
-export interface CsvParsedRow {
-  /** 0-based data row index (excludes header) */
-  rowIndex: number;
-  /** Original physical line including commas */
-  rawLine: string;
-  row: RawRow;
-}
-
-export function parseCsvToRowsWithRaw(
-  csvText: string,
-  mapping: ColumnMapping,
-  sentinels: number[]
-): CsvParsedRow[] {
-  const lines = csvText.replace(/\r\n/g, "\n").split("\n").filter((v) => v.length > 0);
-  if (lines.length < 2) {
-    return [];
-  }
-  const headers = parseCsvLine(lines[0]);
+/** Resolve CSV column index from header name or #N (0-based) specifier. */
+export function headerCellResolver(headerLine: string): (specifier: string) => number | undefined {
+  const headers = parseCsvLine(headerLine);
   const idx = new Map<string, number>();
   headers.forEach((h, i) => idx.set(h.trim(), i));
-
-  const resolveIndex = (specifier: string): number | undefined => {
+  return (specifier: string): number | undefined => {
     const trimmed = specifier.trim();
     if (trimmed.startsWith("#")) {
       const index = Number(trimmed.slice(1));
@@ -73,6 +57,26 @@ export function parseCsvToRowsWithRaw(
     }
     return idx.get(trimmed);
   };
+}
+
+export interface CsvParsedRow {
+  /** 0-based data row index (excludes header) */
+  rowIndex: number;
+  /** Original physical line including commas */
+  rawLine: string;
+  row: RawRow;
+}
+
+function parseCsvToRowsWithRaw(
+  csvText: string,
+  mapping: ColumnMapping,
+  sentinels: number[]
+): CsvParsedRow[] {
+  const lines = csvText.replace(/\r\n/g, "\n").split("\n").filter((v) => v.length > 0);
+  if (lines.length < 2) {
+    return [];
+  }
+  const resolveIndex = headerCellResolver(lines[0]);
 
   const getCell = (cols: string[], specifier: string): string => {
     const i = resolveIndex(specifier);
@@ -183,19 +187,7 @@ export async function parseCsvTextWithRaw(
   if (lines.length < 2) {
     return 0;
   }
-  const headers = parseCsvLine(lines[0]);
-  const idx = new Map<string, number>();
-  headers.forEach((h, i) => idx.set(h.trim(), i));
-  const resolveIndex = (specifier: string): number | undefined => {
-    const trimmed = specifier.trim();
-    if (trimmed.startsWith("#")) {
-      const index = Number(trimmed.slice(1));
-      if (Number.isInteger(index)) {
-        return index;
-      }
-    }
-    return idx.get(trimmed);
-  };
+  const resolveIndex = headerCellResolver(lines[0]);
   let emitted = 0;
   for (let i = 1; i < lines.length; i += 1) {
     const rawLine = lines[i];
@@ -222,17 +214,7 @@ export async function parseCsvChunksWithRaw(
     const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
     if (clean.length === 0) return;
     if (!headerParsed) {
-      const headers = parseCsvLine(clean);
-      const idx = new Map<string, number>();
-      headers.forEach((h, i) => idx.set(h.trim(), i));
-      resolveIndex = (specifier: string): number | undefined => {
-        const trimmed = specifier.trim();
-        if (trimmed.startsWith("#")) {
-          const index = Number(trimmed.slice(1));
-          if (Number.isInteger(index)) return index;
-        }
-        return idx.get(trimmed);
-      };
+      resolveIndex = headerCellResolver(clean);
       headerParsed = true;
       return;
     }

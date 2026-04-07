@@ -53,8 +53,12 @@ func TestEvaluateForPromotion_PassingGuardrails(t *testing.T) {
 	candidate := types.CandidateRecord{
 		Score: types.ScoreResult{
 			RunID:        "run-1",
-			OverallScore: 30,
+			OverallScore: 70,
 			MatchCount:   20,
+			Guardrails: types.GuardrailCheck{
+				Passed:                true,
+				MinRequiredMatchCount: 10,
+			},
 		},
 		BaselineScore: &types.ScoreResult{
 			RunID:        "baseline",
@@ -62,12 +66,8 @@ func TestEvaluateForPromotion_PassingGuardrails(t *testing.T) {
 			MatchCount:   20,
 		},
 	}
-	guardrails := types.GuardrailCheck{
-		Passed:                true,
-		MinRequiredMatchCount: 10,
-	}
 
-	decision := EvaluateForPromotion(candidate, guardrails)
+	decision := EvaluateForPromotion(candidate)
 
 	if !decision.Allowed {
 		t.Errorf("expected promotion allowed, reasons: %v", decision.Reasons)
@@ -81,8 +81,13 @@ func TestEvaluateForPromotion_FailingGuardrails(t *testing.T) {
 	candidate := types.CandidateRecord{
 		Score: types.ScoreResult{
 			RunID:        "run-1",
-			OverallScore: 30,
+			OverallScore: 70,
 			MatchCount:   20,
+			Guardrails: types.GuardrailCheck{
+				Passed:                false,
+				Failures:              []string{"mean error too high"},
+				MinRequiredMatchCount: 10,
+			},
 		},
 		BaselineScore: &types.ScoreResult{
 			RunID:        "baseline",
@@ -90,13 +95,8 @@ func TestEvaluateForPromotion_FailingGuardrails(t *testing.T) {
 			MatchCount:   20,
 		},
 	}
-	guardrails := types.GuardrailCheck{
-		Passed:                false,
-		Failures:              []string{"mean error too high"},
-		MinRequiredMatchCount: 10,
-	}
 
-	decision := EvaluateForPromotion(candidate, guardrails)
+	decision := EvaluateForPromotion(candidate)
 
 	if decision.Allowed {
 		t.Error("expected promotion not allowed with failing guardrails")
@@ -113,58 +113,81 @@ func TestEvaluateForPromotion_MinMatchCount(t *testing.T) {
 	candidate := types.CandidateRecord{
 		Score: types.ScoreResult{
 			RunID:        "run-1",
-			OverallScore: 30,
+			OverallScore: 70,
 			MatchCount:   5,
+			Guardrails: types.GuardrailCheck{
+				Passed:                true,
+				MinRequiredMatchCount: 10,
+			},
 		},
 		BaselineScore: &types.ScoreResult{
 			RunID:        "baseline",
-			OverallScore: 50,
+			OverallScore: 40,
+			MatchCount:   20,
 		},
 	}
-	guardrails := types.GuardrailCheck{
-		Passed:                true,
-		MinRequiredMatchCount: 10,
-	}
 
-	decision := EvaluateForPromotion(candidate, guardrails)
+	decision := EvaluateForPromotion(candidate)
 
 	if decision.Allowed {
 		t.Error("expected promotion not allowed with insufficient matches")
 	}
 }
 
-func TestEvaluateForPromotion_NoImprovement(t *testing.T) {
+func TestEvaluateForPromotion_NoImprovementOverBaseline(t *testing.T) {
 	candidate := types.CandidateRecord{
 		Score: types.ScoreResult{
 			RunID:        "run-1",
-			OverallScore: 60,
+			OverallScore: 40,
 			MatchCount:   20,
+			Guardrails: types.GuardrailCheck{
+				Passed:                true,
+				MinRequiredMatchCount: 10,
+			},
 		},
 		BaselineScore: &types.ScoreResult{
 			RunID:        "baseline",
 			OverallScore: 50,
+			MatchCount:   20,
 		},
 	}
-	guardrails := types.GuardrailCheck{
-		Passed:                true,
-		MinRequiredMatchCount: 10,
-	}
 
-	decision := EvaluateForPromotion(candidate, guardrails)
+	decision := EvaluateForPromotion(candidate)
 
 	if decision.Allowed {
-		t.Error("expected promotion not allowed when no improvement over baseline")
+		t.Error("expected promotion not allowed when candidate does not beat baseline")
+	}
+}
+
+func TestEvaluateForPromotion_TieBaselineNotAllowed(t *testing.T) {
+	candidate := types.CandidateRecord{
+		Score: types.ScoreResult{
+			RunID:        "run-1",
+			OverallScore: 50,
+			MatchCount:   20,
+			Guardrails: types.GuardrailCheck{
+				Passed:                true,
+				MinRequiredMatchCount: 10,
+			},
+		},
+		BaselineScore: &types.ScoreResult{
+			RunID:        "baseline",
+			OverallScore: 50,
+			MatchCount:   20,
+		},
+	}
+
+	decision := EvaluateForPromotion(candidate)
+
+	if decision.Allowed {
+		t.Error("expected promotion not allowed when candidate ties baseline (strict improvement required)")
 	}
 }
 
 func TestEvaluateForPromotion_NoScore(t *testing.T) {
 	candidate := types.CandidateRecord{}
-	guardrails := types.GuardrailCheck{
-		Passed:                true,
-		MinRequiredMatchCount: 10,
-	}
 
-	decision := EvaluateForPromotion(candidate, guardrails)
+	decision := EvaluateForPromotion(candidate)
 
 	if decision.Allowed {
 		t.Error("expected promotion not allowed when candidate has no score")
@@ -175,8 +198,13 @@ func TestEvaluateForPromotion_GuardrailFailWithMultipleFailures(t *testing.T) {
 	candidate := types.CandidateRecord{
 		Score: types.ScoreResult{
 			RunID:        "run-1",
-			OverallScore: 30,
+			OverallScore: 70,
 			MatchCount:   20,
+			Guardrails: types.GuardrailCheck{
+				Passed:                false,
+				Failures:              []string{"mean error too high", "P95 error too high"},
+				MinRequiredMatchCount: 10,
+			},
 		},
 		BaselineScore: &types.ScoreResult{
 			RunID:        "baseline",
@@ -184,13 +212,8 @@ func TestEvaluateForPromotion_GuardrailFailWithMultipleFailures(t *testing.T) {
 			MatchCount:   20,
 		},
 	}
-	guardrails := types.GuardrailCheck{
-		Passed:                false,
-		Failures:              []string{"mean error too high", "P95 error too high"},
-		MinRequiredMatchCount: 10,
-	}
 
-	decision := EvaluateForPromotion(candidate, guardrails)
+	decision := EvaluateForPromotion(candidate)
 
 	if decision.Allowed {
 		t.Error("expected promotion not allowed with multiple guardrail failures")
@@ -206,14 +229,14 @@ func TestEvaluateForPromotion_NoBaseline(t *testing.T) {
 			RunID:        "run-1",
 			OverallScore: 30,
 			MatchCount:   20,
+			Guardrails: types.GuardrailCheck{
+				Passed:                true,
+				MinRequiredMatchCount: 10,
+			},
 		},
 	}
-	guardrails := types.GuardrailCheck{
-		Passed:                true,
-		MinRequiredMatchCount: 10,
-	}
 
-	decision := EvaluateForPromotion(candidate, guardrails)
+	decision := EvaluateForPromotion(candidate)
 
 	if !decision.Allowed {
 		t.Errorf("expected promotion allowed without baseline comparison, reasons: %v", decision.Reasons)

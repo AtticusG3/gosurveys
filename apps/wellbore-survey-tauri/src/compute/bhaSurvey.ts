@@ -32,7 +32,7 @@ export interface BHAWithStartRow extends BHAConfig {
   startRowIdx: number;
 }
 
-function pumpRateTotal(row: RawRow): number {
+export function pumpRateTotalLpm(row: RawRow): number {
   if (row.pumpRateTotalLpm !== null) return Math.max(0, row.pumpRateTotalLpm);
   let total = 0;
   if (row.pumpRate1Lpm !== null) total += Math.max(0, row.pumpRate1Lpm);
@@ -50,14 +50,14 @@ export function parseRowTimeMs(timestamp: string, rowIndex: number): number {
   return ms;
 }
 
-export function firstRowIndexForSidetrack(sidetrackId: number, rows: Array<{ sidetrackId: number }>): number {
+function firstRowIndexForSidetrack(sidetrackId: number, rows: Array<{ sidetrackId: number }>): number {
   for (let i = 0; i < rows.length; i += 1) {
     if (rows[i].sidetrackId === sidetrackId) return i;
   }
   return rows.length;
 }
 
-export function resolveBHAStartRowIndex(
+function resolveBHAStartRowIndex(
   bha: BHAConfig,
   rows: Array<{ timestamp: string; rowIndex: number; sidetrackId: number }>
 ): number {
@@ -106,19 +106,19 @@ export function bhaForRowIndex(sorted: BHAWithStartRow[], rowIdx: number): BHAWi
   return chosen ?? sorted[0];
 }
 
-export type PumpDerivedState = "on" | "off" | "unknown";
+type PumpDerivedState = "on" | "off" | "unknown";
 
 /**
  * Flow from total pump rate with hysteresis. Unknown when no pump data at all.
  */
-export function pumpFlowState(
+function pumpFlowState(
   row: RawRow,
   prevDerived: PumpDerivedState,
   sd: SurveyDepthSettings
 ): PumpDerivedState {
   const onThr = sd.pumpOnLpm;
   const offThr = Math.min(sd.pumpOffLpm, onThr);
-  const total = pumpRateTotal(row);
+  const total = pumpRateTotalLpm(row);
   const hasAny =
     row.pumpRateTotalLpm !== null ||
     row.pumpRate1Lpm !== null ||

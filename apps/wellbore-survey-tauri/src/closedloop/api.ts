@@ -8,6 +8,7 @@ import type {
   ClosedLoopStatus,
   ComparisonReport,
   DatasetManifest,
+  EvaluationOptions,
   OptimizationResult,
   OverlayConfig,
   PromotionResult,
@@ -18,33 +19,73 @@ import type {
 
 const TIMEOUT_MS = 30_000;
 
-async function postJson<TReq, TReply>(url: string, body: TReq): Promise<TReply> {
+export interface ClosedLoopDatasetRow {
+  timestampMs: number;
+  md: number;
+  inc: number;
+  azi: number;
+  tvd: number;
+  ns: number;
+  ew: number;
+  bitDepthM: number;
+  holeDepthM: number;
+  gx: number;
+  gy: number;
+  gz: number;
+  bx: number;
+  by: number;
+  bz: number;
+  rpm: number;
+  ropMPerHr: number;
+  dlsDeg30m: number;
+  toolfaceDeg: number;
+  isSurvey: boolean;
+  qualityFlag: string;
+}
+
+export interface ClosedLoopDatasetRegistrationRequest {
+  manifest: {
+    id?: string;
+    name: string;
+    description: string;
+    version: string;
+    qualityStats: {
+      totalRows: number;
+      validRows: number;
+      excludedRows: number;
+      nullSentinel: number;
+    };
+  };
+  wells: Array<{
+    wellId: string;
+    rows: ClosedLoopDatasetRow[];
+  }>;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(`closedloop_http_${res.status}`);
-    return (await res.json()) as TReply;
+    return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     window.clearTimeout(timer);
   }
 }
 
+async function postJson<TReq, TReply>(url: string, body: TReq): Promise<TReply> {
+  const res = await fetchWithTimeout(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`closedloop_http_${res.status}`);
+  return (await res.json()) as TReply;
+}
+
 async function getJson<TReply>(url: string): Promise<TReply> {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) throw new Error(`closedloop_http_${res.status}`);
-    return (await res.json()) as TReply;
-  } finally {
-    window.clearTimeout(timer);
-  }
+  const res = await fetchWithTimeout(url, {});
+  if (!res.ok) throw new Error(`closedloop_http_${res.status}`);
+  return (await res.json()) as TReply;
 }
 
 // GET /api/closedloop/status
@@ -61,6 +102,17 @@ export async function listDatasets(
   return getJson<DatasetManifest[]>(`${bridgeUrl}/api/closedloop/datasets`);
 }
 
+// POST /api/closedloop/datasets
+export async function registerDataset(
+  bridgeUrl: string,
+  req: ClosedLoopDatasetRegistrationRequest,
+): Promise<{ id: string; accepted: boolean }> {
+  return postJson<ClosedLoopDatasetRegistrationRequest, { id: string; accepted: boolean }>(
+    `${bridgeUrl}/api/closedloop/datasets`,
+    req,
+  );
+}
+
 // POST /api/closedloop/datasets/synthetic
 export async function generateSyntheticDataset(
   bridgeUrl: string,
@@ -72,6 +124,8 @@ export async function generateSyntheticDataset(
 }
 
 // POST /api/closedloop/replay
+// Tested via dynamic import in closedloop.test.ts (stubs must load first).
+// fallow-ignore-next-line unused-export
 export async function runReplay(
   bridgeUrl: string,
   datasetId: string,
@@ -88,10 +142,21 @@ export async function runEvaluation(
   bridgeUrl: string,
   datasetId: string,
   overlay?: OverlayConfig,
+  opts?: EvaluationOptions,
 ): Promise<ScoreResult> {
-  return postJson<{ datasetId: string; overlayConfig?: OverlayConfig }, ScoreResult>(
+  const reqBody: {
+    datasetId: string;
+    overlayConfig?: OverlayConfig;
+    residualMode?: string;
+    residualGain?: number;
+  } = { datasetId, overlayConfig: overlay };
+  if (opts?.residualMode === "linear") {
+    reqBody.residualMode = "linear";
+    if (opts.residualGain != null) reqBody.residualGain = opts.residualGain;
+  }
+  return postJson<typeof reqBody, ScoreResult>(
     `${bridgeUrl}/api/closedloop/evaluate`,
-    { datasetId, overlayConfig: overlay },
+    reqBody,
   );
 }
 
@@ -124,11 +189,27 @@ export async function promoteCandidate(
   bridgeUrl: string,
   candidateId: string,
   status: PromotionStatus,
+  enforceGuardrails = true,
 ): Promise<PromotionResult> {
-  return postJson<{ status: PromotionStatus }, PromotionResult>(
-    `${bridgeUrl}/api/closedloop/candidates/${candidateId}/promote`,
-    { status },
-  );
+  const url = `${bridgeUrl}/api/closedloop/candidates/${candidateId}/promote`;
+  const res = await fetchWithTimeout(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status, enforceGuardrails }),
+  });
+  const data = (await res.json()) as PromotionResult & { error?: string };
+  if (res.status === 422) {
+    return {
+      ok: false,
+      decision: data.decision ?? {
+        allowed: false,
+        reasons: ["promotion rejected by server"],
+        guardrails_passed: false,
+      },
+    };
+  }
+  if (!res.ok) throw new Error(`closedloop_http_${res.status}`);
+  return data;
 }
 
 // POST /api/closedloop/compare

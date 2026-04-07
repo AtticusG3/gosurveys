@@ -113,6 +113,24 @@ func (n *NullModel) ID() string { return n.id }
 // Enabled always returns false for the null model.
 func (n *NullModel) Enabled() bool { return false }
 
+// CorrectedMatches applies a trained, enabled Model to each match's projection only,
+// keeping truth fields unchanged. Used for offline evaluation of an additive residual
+// layer on an existing truth-matched set (closed-loop optimisation using historical ground truth).
+func CorrectedMatches(matches []types.TruthMatch, model Model) ([]types.TruthMatch, error) {
+	if model == nil {
+		return nil, fmt.Errorf("residuals: model is nil")
+	}
+	if !model.Enabled() {
+		return nil, fmt.Errorf("residuals: model is not enabled (train first)")
+	}
+	out := make([]types.TruthMatch, len(matches))
+	for i, m := range matches {
+		out[i] = m
+		out[i].Projection = Apply(m.Projection, model.Predict(m.Projection))
+	}
+	return out, nil
+}
+
 // Apply adds a residual correction to a projection snapshot, returning the corrected snapshot.
 func Apply(snap types.ProjectionSnapshot, correction types.ResidualCorrection) types.ProjectionSnapshot {
 	return types.ProjectionSnapshot{

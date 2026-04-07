@@ -1,11 +1,11 @@
 import type { Database, SqlJsStatic } from "sql.js";
 
-export const INGEST_SCHEMA_VERSION = 1;
+const INGEST_SCHEMA_VERSION = 1;
 
 let sqlModulePromise: Promise<SqlJsStatic> | null = null;
 
 /** Lazy-init sql.js (asm build avoids wasm file path issues in Vite). */
-export function getSqlJs(): Promise<SqlJsStatic> {
+function getSqlJs(): Promise<SqlJsStatic> {
   if (!sqlModulePromise) {
     sqlModulePromise = import("sql.js/dist/sql-asm.js").then((m) => {
       const init = (m as { default?: typeof import("sql.js").default }).default ?? (m as unknown as typeof import("sql.js").default);

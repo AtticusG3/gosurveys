@@ -202,6 +202,24 @@ describe("closedloop API client", () => {
     expect(body.overlayConfig).toEqual(overlay);
   });
 
+  it("runEvaluation sends linear residual options when requested", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => makeScoreResult(),
+    });
+
+    const { runEvaluation } = await api();
+    await runEvaluation(BRIDGE, "ds-42", undefined, {
+      residualMode: "linear",
+      residualGain: 0.25,
+    });
+
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(body.datasetId).toBe("ds-42");
+    expect(body.residualMode).toBe("linear");
+    expect(body.residualGain).toBe(0.25);
+  });
+
   it("listCandidates returns array", async () => {
     const payload = [makeCandidate(), makeCandidate({ id: "cand-2" })];
     mockFetch.mockResolvedValueOnce({
@@ -237,6 +255,48 @@ describe("closedloop API client", () => {
     expect(url).toBe(`${BRIDGE}/api/closedloop/candidates/cand-77/promote`);
     const body = JSON.parse(init.body as string);
     expect(body.status).toBe("approved");
+    expect(body.enforceGuardrails).toBe(true);
+  });
+
+  it("promoteCandidate forwards enforceGuardrails override", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        decision: { allowed: true, reasons: [], guardrails_passed: true },
+      }),
+    });
+
+    const { promoteCandidate } = await api();
+    await promoteCandidate(BRIDGE, "cand-77", "approved", false);
+
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(body.status).toBe("approved");
+    expect(body.enforceGuardrails).toBe(false);
+  });
+
+  it("promoteCandidate returns ok false on 422 without throwing", async () => {
+    const blocked = {
+      ok: false,
+      decision: {
+        allowed: false,
+        reasons: ["guardrails did not pass"],
+        guardrails_passed: false,
+      },
+      error: "promotion_guard_failed",
+    };
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      json: async () => blocked,
+    });
+
+    const { promoteCandidate } = await api();
+    const result = await promoteCandidate(BRIDGE, "cand-77", "approved");
+
+    expect(result.ok).toBe(false);
+    expect(result.decision.allowed).toBe(false);
+    expect(result.decision.reasons.length).toBeGreaterThan(0);
   });
 
   it("compareCandidate returns ComparisonReport", async () => {

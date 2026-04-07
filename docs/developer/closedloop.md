@@ -23,7 +23,7 @@ Three-tier stack:
 | `scoring` | Scoring engine. Computes per-match errors, aggregate metrics, MD-range slices, tail risk, guardrail checks, and composite score |
 | `optimizer` | Bounded parameter search. Implements `GridSearch` (coordinate-descent) and `RandomSearch` strategies via `Strategy` interface |
 | `candidates` | Thread-safe in-memory candidate registry. CRUD + status transitions with validated state machine |
-| `promotion` | State machine for candidate lifecycle. `CanPromote()` validates transitions; `EvaluateForPromotion()` checks guardrails, match count, and improvement over baseline |
+| `promotion` | State machine for candidate lifecycle. `CanPromote()` validates transitions; `EvaluateForPromotion(candidate)` uses `candidate.Score.Guardrails`, match count, and strict score improvement over `BaselineScore` when present (higher overall score is better) |
 | `residuals` | Optional additive correction layer. `Model` interface with `LinearResidualModel` and `NullModel` implementations. Versioned independently from overlay configs |
 | `reports` | Comparison reports. Generates baseline-vs-candidate metric deltas, slice comparisons, and promotion recommendation |
 
@@ -130,7 +130,7 @@ Valid transitions (from `candidates.validTransitions`):
 | `rejected` | `archived` |
 | `archived` | _(terminal)_ |
 
-Guardrail checks are required for promotion past `evaluated`. `EvaluateForPromotion()` checks: guardrails passed, minimum match count met, score improves over baseline.
+Guardrail checks are required for promotion to `approved` or `active`. `EvaluateForPromotion(candidate)` reads scoring output from `candidate.Score.Guardrails`, enforces minimum match count, and requires **strict** improvement over `candidate.BaselineScore.OverallScore` when a baseline is attached (ties are rejected). The bridge refuses the status update with **422** when those checks fail for `approved` / `active`; `rejected` / `archived` transitions are not gated this way.
 
 ## 5. How to Add New Tunable Parameters
 
@@ -149,8 +149,8 @@ Guardrail checks are required for promotion past `evaluated`. `EvaluateForPromot
        Enabled() bool
    }
    ```
-2. Register in the replay/evaluation pipeline.
-3. Versioned independently from overlay configs.
+2. Wire into evaluation: `POST /api/closedloop/evaluate` accepts optional `residualMode: "linear"` and `residualGain` (0--1]. The bridge trains `LinearResidualModel` on truth matches, applies `CorrectedMatches`, then scores (offline only; does not change core `survey` math).
+3. Versioned independently from overlay configs (`configId` gains a `|residual=linear` suffix when used).
 
 ## 7. Operational Warnings
 
@@ -179,15 +179,15 @@ All endpoints are registered in `closedloop.go` via `registerClosedLoopHandlers(
 | `GET` | `/api/closedloop/datasets` | — | `DatasetManifest[]` |
 | `POST` | `/api/closedloop/datasets/synthetic` | `{}` | `DatasetManifest` |
 | `POST` | `/api/closedloop/replay` | `{ datasetId, overlayConfigId? }` | `ReplayResult` |
-| `POST` | `/api/closedloop/evaluate` | `{ datasetId, overlayConfig? }` | `ScoreResult` |
+| `POST` | `/api/closedloop/evaluate` | `{ datasetId, overlayConfig?, residualMode?, residualGain? }` | `ScoreResult` |
 | `POST` | `/api/closedloop/optimize` | `{ datasetId, strategy, maxIterations }` | `{ runId, status, bestCandidate }` |
 | `GET` | `/api/closedloop/candidates` | — | `CandidateRecord[]` |
-| `POST` | `/api/closedloop/candidates/{id}/promote` | `{ status }` | `{ ok, decision: { allowed, reasons, guardrails_passed } }` |
+| `POST` | `/api/closedloop/candidates/{id}/promote` | `{ status }` | `200`: `{ ok: true, decision }`. `422`: `{ ok: false, decision, error }` when promoting to `approved` / `active` but guardrails or baseline improvement fail (no status change). |
 | `POST` | `/api/closedloop/compare` | `{ candidateId }` | `ComparisonReport` |
 
 ## 10. Test Coverage
 
-**Go:** 80 tests across 9 packages.
+**Go:** 85+ tests across 9 packages.
 
 | Package | Tests |
 |---------|------:|
@@ -198,7 +198,7 @@ All endpoints are registered in `closedloop.go` via `registerClosedLoopHandlers(
 | `optimizer` | 8 |
 | `candidates` | 12 |
 | `promotion` | 8 |
-| `residuals` | 9 |
+| `residuals` | 12 |
 | `reports` | 10 |
 
 **TypeScript:** Tests for API client, type validation, data helpers in `apps/wellbore-survey-tauri/src/__tests__/closedloop.test.ts`.
