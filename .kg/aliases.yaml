@@ -1,0 +1,30 @@
+# Alternate strings -> canonical node IDs
+.claude: category:claude
+.gstack: category:gstack
+ACKNOWLEDGEMENTS: doc:claude-skills-gstack-cso-acknowledgements-md
+AGENTS: doc:claude-skills-gstack-agents-md
+ARCHITECTURE: doc:claude-skills-gstack-architecture-md
+BROWSER: doc:claude-skills-gstack-browser-md
+CHANGELOG: doc:claude-skills-gstack-changelog-md
+CLAUDE: doc:claude-skills-gstack-claude-md
+CONTRIBUTING: doc:claude-skills-gstack-contributing-md
+Cargo.toml: config:bench-rust-wits-line-cargo-toml
+ETHOS: doc:claude-skills-gstack-ethos-md
+GoSurveys: repo:gosurveys
+IMPLEMENTATION BRIEF: doc:docs-ingest-implementation-brief-md
+README: doc:apps-wellbore-survey-tauri-readme-md
+README.md: category:readme-md
+SKILL: doc:claude-skills-unfreeze-skill-md
+TODOS: doc:claude-skills-gstack-todos-md
+TODOS-format: doc:claude-skills-review-todos-format-md
+checklist: doc:claude-skills-review-checklist-md
+closedloop: doc:docs-developer-closedloop-md
+design-checklist: doc:claude-skills-review-design-checklist-md
+go.mod: config:apps-wellbore-survey-tauri-bridge-go-go-mod
+greptile-triage: doc:claude-skills-review-greptile-triage-md
+issue-taxonomy: doc:claude-skills-qa-references-issue-taxonomy-md
+math reference: doc:docs-developer-math-reference-md
+package.json: config:apps-wellbore-survey-tauri-package-json
+qa-report-localhost-2026-03-28: doc:gstack-qa-reports-qa-report-localhost-2026-03-28-md
+qa-report-template: doc:claude-skills-qa-templates-qa-report-template-md
+skills: doc:claude-skills-gstack-docs-skills-md
