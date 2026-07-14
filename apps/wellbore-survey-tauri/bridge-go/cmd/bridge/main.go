@@ -22,6 +22,7 @@ type server struct {
 type surveyBackend interface {
 	MWDStation(args *rpcsrv.MWDArgs, reply *rpcsrv.MWDReply) error
 	RecalcChain(args *rpcsrv.RecalcChainArgs, reply *rpcsrv.RecalcChainReply) error
+	NormalizeBatch(args *rpcsrv.NormalizeBatchArgs, reply *rpcsrv.NormalizeBatchReply) error
 }
 
 type rpcBackend struct {
@@ -44,6 +45,15 @@ func (b *rpcBackend) RecalcChain(args *rpcsrv.RecalcChainArgs, reply *rpcsrv.Rec
 	}
 	defer c.Close()
 	return c.Call("WellboreSurvey.RecalcChain", args, reply)
+}
+
+func (b *rpcBackend) NormalizeBatch(args *rpcsrv.NormalizeBatchArgs, reply *rpcsrv.NormalizeBatchReply) error {
+	c, err := rpc.Dial("tcp", b.target)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Call("WellboreSurvey.NormalizeBatch", args, reply)
 }
 
 func withCORS(next http.Handler) http.Handler {
@@ -315,6 +325,24 @@ func (s *server) recalcChain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *server) normalizeBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var args rpcsrv.NormalizeBatchArgs
+	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_json"})
+		return
+	}
+	var reply rpcsrv.NormalizeBatchReply
+	if err := s.backend.NormalizeBatch(&args, &reply); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, reply)
+}
+
 func main() {
 	embedded := false
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("WBS_EMBEDDED"))) {
@@ -344,6 +372,7 @@ func main() {
 	mux.HandleFunc("/api/mwd-station", s.mwdStation)
 	mux.HandleFunc("/api/mwd-batch", s.mwdBatch)
 	mux.HandleFunc("/api/recalc-chain", s.recalcChain)
+	mux.HandleFunc("/api/normalize-batch", s.normalizeBatch)
 
 	if embedded {
 		log.Printf("wellbore-survey-bridge listening on %s (embedded mode)", listenAddr)

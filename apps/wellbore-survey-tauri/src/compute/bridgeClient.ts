@@ -110,7 +110,7 @@ async function postJson<TReq, TReply>(url: string, body: TReq, timeoutMs = BRIDG
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+      const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -125,10 +125,10 @@ async function postJson<TReq, TReply>(url: string, body: TReq, timeoutMs = BRIDG
     } catch (err) {
       lastErr = err;
       if (attempt < maxAttempts) {
-        await new Promise((resolve) => window.setTimeout(resolve, 200));
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 200));
       }
     } finally {
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
     }
   }
 
@@ -295,4 +295,117 @@ export async function recalcChainFromAnchor(
     ew: s.ew,
     vSec: s.vSec
   }));
+}
+
+/** Sparse channel sample from Go ingest.NormalizeBatch. */
+export interface NormalizeChannelSample {
+  id: string;
+  value: number;
+  present: boolean;
+  observedAtMs: number;
+  ageMs: number;
+  quality: string;
+}
+
+export interface NormalizeFrameIn {
+  eventTimeMs: number;
+  receiveTimeMs: number;
+  sourceOrdinal: number;
+  sourceType: string;
+  sessionStartedAtMs?: number;
+  timestampDisplay: string;
+  timestampFallback?: boolean;
+  channels: Array<{ id: string; value: number }>;
+}
+
+export interface NormalizedFrameOut {
+  eventTimeMs: number;
+  receiveTimeMs: number;
+  sourceOrdinal: number;
+  sourceType: string;
+  timestampDisplay: string;
+  dedupKey: string;
+  qualityFlags: number;
+  channels: NormalizeChannelSample[];
+}
+
+export interface NormalizeRejection {
+  stage: string;
+  reasonCode: string;
+  detail?: string;
+  sourceOrdinal: number;
+  eventTimeMs: number;
+}
+
+export interface NormalizeCheckpoint {
+  lkg: Array<{ id: string; value: number; observedAtMs: number }>;
+  lastEventMs: number;
+  lastSig?: number[];
+  lastSigValid?: boolean[];
+  hasLastEmitted: boolean;
+}
+
+export interface NormalizeBatchConfig {
+  sentinels?: number[];
+  opsLkgTtlMs?: number;
+  witsWarmupMs?: number;
+  rulesVersion?: number;
+}
+
+export interface NormalizeBatchResult {
+  frames: NormalizedFrameOut[];
+  rejects: NormalizeRejection[];
+  checkpoint: NormalizeCheckpoint;
+}
+
+const NORMALIZE_BATCH_TIMEOUT_MS = 180000;
+const NORMALIZE_BATCH_CHUNK_SIZE = 2000;
+
+export async function normalizeBatch(
+  settings: AppSettings,
+  frames: NormalizeFrameIn[],
+  config: NormalizeBatchConfig = {},
+  startCheckpoint?: NormalizeCheckpoint | null
+): Promise<NormalizeBatchResult> {
+  if (frames.length === 0) {
+    return {
+      frames: [],
+      rejects: [],
+      checkpoint: startCheckpoint ?? { lkg: [], lastEventMs: 0, hasLastEmitted: false }
+    };
+  }
+
+  const cfg = {
+    sentinels: config.sentinels ?? settings.csvSentinels ?? [-999.25],
+    opsLkgTtlMs: config.opsLkgTtlMs ?? settings.projection?.staleSignalThresholdMs ?? 300_000,
+    witsWarmupMs: config.witsWarmupMs ?? 3000,
+    rulesVersion: config.rulesVersion ?? 1
+  };
+
+  let checkpoint: NormalizeCheckpoint | null | undefined = startCheckpoint ?? null;
+  const allFrames: NormalizedFrameOut[] = [];
+  const allRejects: NormalizeRejection[] = [];
+
+  for (let offset = 0; offset < frames.length; offset += NORMALIZE_BATCH_CHUNK_SIZE) {
+    const chunk = frames.slice(offset, offset + NORMALIZE_BATCH_CHUNK_SIZE);
+    const req = {
+      frames: chunk,
+      config: cfg,
+      checkpoint: checkpoint ?? undefined
+    };
+    const reply = await postJson<typeof req, NormalizeBatchResult>(
+      `${settings.bridgeUrl}/api/normalize-batch`,
+      req,
+      NORMALIZE_BATCH_TIMEOUT_MS
+    );
+    allFrames.push(...reply.frames);
+    allRejects.push(...reply.rejects);
+    checkpoint = reply.checkpoint;
+  }
+
+  return {
+    frames: allFrames,
+    rejects: allRejects,
+    checkpoint: checkpoint ?? { lkg: [], lastEventMs: 0, hasLastEmitted: false }
+  };
 }

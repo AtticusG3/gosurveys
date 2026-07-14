@@ -3,6 +3,7 @@ package rpcsrv
 import (
 	"math"
 
+	"github.com/kevynwatkins/gosurveys/ingest"
 	"github.com/kevynwatkins/gosurveys/survey"
 )
 
@@ -358,5 +359,28 @@ type AggregateRotateTrendReply struct {
 // AggregateRotateTrend builds a rotate prior (BR/TR) for dead reckoning.
 func (s *Service) AggregateRotateTrend(args *AggregateRotateTrendArgs, reply *AggregateRotateTrendReply) error {
 	reply.Trend = survey.AggregateRotateTrend(args.MDSteps, args.BuildDegPerCL, args.TurnDegPerCL)
+	return nil
+}
+
+// NormalizeBatchArgs is the causal cleaning batch (ingest package).
+type NormalizeBatchArgs struct {
+	Frames     []ingest.Frame      `json:"frames"`
+	Config     ingest.Config       `json:"config"`
+	Checkpoint *ingest.Checkpoint  `json:"checkpoint,omitempty"`
+}
+
+// NormalizeBatchReply returns cleaned frames, rejects, and next checkpoint.
+type NormalizeBatchReply struct {
+	Frames     []ingest.NormalizedFrame `json:"frames"`
+	Rejects    []ingest.Rejection       `json:"rejects"`
+	Checkpoint ingest.Checkpoint        `json:"checkpoint"`
+}
+
+// NormalizeBatch runs hybrid-LKG causal cleaning.
+func (s *Service) NormalizeBatch(args *NormalizeBatchArgs, reply *NormalizeBatchReply) error {
+	res := ingest.NormalizeBatch(args.Frames, args.Config, args.Checkpoint)
+	reply.Frames = res.Frames
+	reply.Rejects = res.Rejects
+	reply.Checkpoint = res.Checkpoint
 	return nil
 }
