@@ -814,7 +814,6 @@ async function computeSurveysFromPreparedRows(
   // Fill coordinates: accepted surveys use solved coordinates; non-survey rows use projection engine from last accepted survey.
   const lastSolvedBySidetrack = new Map<number, SolvedSurvey>();
   const recentAcceptedBySidetrack = new Map<number, Array<{ md: number; incDeg: number; aziDeg: number }>>();
-  const recentRowsBySidetrack = new Map<number, ComputedRow[]>();
   const lastMdBySidetrack = new Map<number, number>();
   lastMdBySidetrack.set(0, settings.anchor.md);
   for (const [sidetrackId, meta] of sidetrackMeta.entries()) {
@@ -842,10 +841,6 @@ async function computeSurveysFromPreparedRows(
       list.push({ md: solved.md, incDeg: solved.incDeg, aziDeg: solved.aziDeg });
       if (list.length > 12) list.splice(0, list.length - 12);
       recentAcceptedBySidetrack.set(st, list);
-      const rlist = recentRowsBySidetrack.get(st) ?? [];
-      rlist.push(out[i]);
-      if (rlist.length > 800) rlist.splice(0, rlist.length - 800);
-      recentRowsBySidetrack.set(st, rlist);
       continue;
     }
 
@@ -858,14 +853,12 @@ async function computeSurveysFromPreparedRows(
       const policyRt = projectionPolicyRuntime(settings, motorBendDegForRow(i));
       const recentFull = recentAcceptedBySidetrack.get(out[i].sidetrackId) ?? [];
       const recentForTrend = recentFull.filter((s) => s.md < base.md).slice(-12);
-      const pool = recentRowsBySidetrack.get(out[i].sidetrackId) ?? [];
       const maxWin = Math.max(1, Math.floor(projFull.maxRealtimeWindowRows ?? 400));
-      const windowRows = [...pool, ...out.slice(Math.max(0, i - maxWin), i + 1)];
-      const windowSorted = [...windowRows].sort(
-        (a, b) => parseRowTimeMs(a.timestamp, a.rowIndex) - parseRowTimeMs(b.timestamp, b.rowIndex)
-      );
-      const windowTrim =
-        windowSorted.length > maxWin ? windowSorted.slice(windowSorted.length - maxWin) : windowSorted;
+      // Causal window: indices ≤ i only, same sidetrack. Include prior projection rows for raw RT
+      // channels (near-bit/TF/depth); deriveRealtimeSignals does not treat IncProj as survey truth.
+      const windowTrim = out
+        .slice(Math.max(0, i - maxWin + 1), i + 1)
+        .filter((r) => r.sidetrackId === out[i].sidetrackId);
       const evalMs = parseRowTimeMs(out[i].timestamp, out[i].rowIndex);
       const derived = deriveRealtimeSignals({
         surveyAnchor: { mdM: base.md },
@@ -935,10 +928,7 @@ async function computeSurveysFromPreparedRows(
       const prevMd = lastMdBySidetrack.get(out[i].sidetrackId);
       out[i].cl = prevMd !== undefined ? md - prevMd : null;
       lastMdBySidetrack.set(out[i].sidetrackId, md);
-      const rlist = recentRowsBySidetrack.get(out[i].sidetrackId) ?? [];
-      rlist.push(out[i]);
-      if (rlist.length > 800) rlist.splice(0, rlist.length - 800);
-      recentRowsBySidetrack.set(out[i].sidetrackId, rlist);
+      // Do not add projection rows to any RT signal pool (causal hygiene).
     }
   }
 }
