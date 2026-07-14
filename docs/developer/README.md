@@ -8,7 +8,8 @@ This guide is for **contributors**: repository layout, how pieces connect, build
 |------|------|
 | `go.mod` | Module: `github.com/kevynwatkins/gosurveys` |
 | `survey/` | Pure Go wellbore survey math (minimum curvature, MWD, chain, plan miss, dead reckoning). See package doc in `survey/doc.go`. |
-| `rpcsrv/` | `WellboreSurvey` net/rpc façade: wraps `survey` types and methods. |
+| `ingest/` | Causal cleaning / hybrid LKG / normalize batch (system of record for telemetry preprocess). |
+| `rpcsrv/` | `WellboreSurvey` net/rpc façade: wraps `survey` and `ingest` types and methods. |
 | `cmd/wellbore-survey-rpc/` | Binary: TCP listener, `rpc.RegisterName("WellboreSurvey", ...)`, `rpc.ServeConn`. |
 | `apps/wellbore-survey-tauri/` | Tauri 2 + Vite + React 18 + TypeScript. |
 | `apps/wellbore-survey-tauri/bridge-go/` | Small Go HTTP server translating JSON to RPC (used by the web UI). |
@@ -61,6 +62,7 @@ Running **`vite` alone** (no Tauri) gives browser mode: CSV via file input works
 ## Backend (Go) extension points
 
 - **New survey math**: implement in `survey/`, expose via new methods on `rpcsrv.Service`, register through existing RPC server (no registry change needed beyond method name).
+- **Ingest / cleaning rules**: implement in `ingest/`; expose via `NormalizeBatch` (already wired to `/api/normalize-batch`).
 - **New HTTP endpoints**: add handlers in `bridge-go/cmd/bridge/main.go`, mirror JSON shapes expected by TypeScript or document for external clients ([Integration guide](../integration/README.md)).
 
 ## Rust / Tauri
