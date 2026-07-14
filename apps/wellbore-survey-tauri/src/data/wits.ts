@@ -56,9 +56,9 @@ export function mapWitsFrameToRow(
     bx: num("bx"),
     by: num("by"),
     bz: num("bz"),
-    incDeg: null,
-    aziDeg: null,
-    toolfaceDeg: null,
+    incDeg: num("incDeg"),
+    aziDeg: num("aziDeg"),
+    toolfaceDeg: num("toolfaceDeg"),
     nearBitIncDeg: num("nearBitIncDeg"),
     source: "wits"
   };

@@ -1,6 +1,6 @@
 import type { Database, SqlJsStatic } from "sql.js";
 
-export const INGEST_SCHEMA_VERSION = 1;
+export const INGEST_SCHEMA_VERSION = 2;
 
 let sqlModulePromise: Promise<SqlJsStatic> | null = null;
 
@@ -30,15 +30,31 @@ export function migrateIfNeeded(db: Database): void {
       version INTEGER PRIMARY KEY
     );
   `);
-  const chk = db.prepare("SELECT 1 AS ok FROM schema_migrations WHERE version = ?");
-  chk.bind([INGEST_SCHEMA_VERSION]);
-  const already = chk.step();
-  chk.free();
-  if (already) {
-    return;
+  const hasVersion = (v: number): boolean => {
+    const chk = db.prepare("SELECT 1 AS ok FROM schema_migrations WHERE version = ?");
+    chk.bind([v]);
+    const ok = chk.step();
+    chk.free();
+    return ok;
+  };
+  if (!hasVersion(1)) {
+    applyV1(db);
+    db.run("INSERT INTO schema_migrations (version) VALUES (?)", [1]);
   }
-  applyV1(db);
-  db.run("INSERT INTO schema_migrations (version) VALUES (?)", [INGEST_SCHEMA_VERSION]);
+  if (!hasVersion(2)) {
+    applyV2(db);
+    db.run("INSERT INTO schema_migrations (version) VALUES (?)", [2]);
+  }
+}
+
+function applyV2(db: Database): void {
+  // channel_meta lives in provenance_json; v2 marks migration for freshness-aware loaders.
+  db.run(`
+    CREATE TABLE IF NOT EXISTS _ingest_schema_notes (
+      note TEXT PRIMARY KEY
+    );
+  `);
+  db.run(`INSERT OR IGNORE INTO _ingest_schema_notes (note) VALUES ('channel_meta_in_provenance_json_v2')`);
 }
 
 function applyV1(db: Database): void {
