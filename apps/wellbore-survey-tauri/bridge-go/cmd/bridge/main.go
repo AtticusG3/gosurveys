@@ -23,6 +23,8 @@ type surveyBackend interface {
 	MWDStation(args *rpcsrv.MWDArgs, reply *rpcsrv.MWDReply) error
 	RecalcChain(args *rpcsrv.RecalcChainArgs, reply *rpcsrv.RecalcChainReply) error
 	NormalizeBatch(args *rpcsrv.NormalizeBatchArgs, reply *rpcsrv.NormalizeBatchReply) error
+	ProjectAhead(args *rpcsrv.ProjectAheadArgs, reply *rpcsrv.ProjectAheadReply) error
+	ProjectAheadBatch(args *rpcsrv.ProjectAheadBatchArgs, reply *rpcsrv.ProjectAheadBatchReply) error
 }
 
 type rpcBackend struct {
@@ -54,6 +56,24 @@ func (b *rpcBackend) NormalizeBatch(args *rpcsrv.NormalizeBatchArgs, reply *rpcs
 	}
 	defer c.Close()
 	return c.Call("WellboreSurvey.NormalizeBatch", args, reply)
+}
+
+func (b *rpcBackend) ProjectAhead(args *rpcsrv.ProjectAheadArgs, reply *rpcsrv.ProjectAheadReply) error {
+	c, err := rpc.Dial("tcp", b.target)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Call("WellboreSurvey.ProjectAhead", args, reply)
+}
+
+func (b *rpcBackend) ProjectAheadBatch(args *rpcsrv.ProjectAheadBatchArgs, reply *rpcsrv.ProjectAheadBatchReply) error {
+	c, err := rpc.Dial("tcp", b.target)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.Call("WellboreSurvey.ProjectAheadBatch", args, reply)
 }
 
 func withCORS(next http.Handler) http.Handler {
@@ -343,6 +363,42 @@ func (s *server) normalizeBatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, reply)
 }
 
+func (s *server) projectAhead(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var args rpcsrv.ProjectAheadArgs
+	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_json"})
+		return
+	}
+	var reply rpcsrv.ProjectAheadReply
+	if err := s.backend.ProjectAhead(&args, &reply); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, reply)
+}
+
+func (s *server) projectAheadBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	var args rpcsrv.ProjectAheadBatchArgs
+	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_json"})
+		return
+	}
+	var reply rpcsrv.ProjectAheadBatchReply
+	if err := s.backend.ProjectAheadBatch(&args, &reply); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, reply)
+}
+
 func main() {
 	embedded := false
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("WBS_EMBEDDED"))) {
@@ -373,6 +429,8 @@ func main() {
 	mux.HandleFunc("/api/mwd-batch", s.mwdBatch)
 	mux.HandleFunc("/api/recalc-chain", s.recalcChain)
 	mux.HandleFunc("/api/normalize-batch", s.normalizeBatch)
+	mux.HandleFunc("/api/project-ahead", s.projectAhead)
+	mux.HandleFunc("/api/project-ahead-batch", s.projectAheadBatch)
 
 	if embedded {
 		log.Printf("wellbore-survey-bridge listening on %s (embedded mode)", listenAddr)

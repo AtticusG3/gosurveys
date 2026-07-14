@@ -10,6 +10,8 @@
 //   - Dogleg / inter-station toolface: industry upper-station form plus LegacyToolface for parity with getToolface.
 //   - Dead reckoning: ROP-based MD steps, PDP-style slide dogleg (TF + DLS/CL) vs rotate build/turn rates,
 //     RPM-threshold auto mode, near-bit inc/TF injection, and slide/rotate segment trend aggregation.
+//   - Multi-method real-time project-ahead (RunProjectionEngine): tangent, trend_n, inc_near_bit_comp_2d,
+//     slide_3d, and pdp_dead_reckon in parallel with confidence scoring and hybrid selection.
 //
 // Angles are radians unless a name includes Deg.
 package survey

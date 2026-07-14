@@ -409,3 +409,132 @@ export async function normalizeBatch(
     checkpoint: checkpoint ?? { lkg: [], lastEventMs: 0, hasLastEmitted: false }
   };
 }
+
+/** One Go ProjectionContext item (degrees / metres; camelCase JSON). */
+export interface ProjectAheadContext {
+  base: {
+    md: number;
+    incDeg: number;
+    aziDeg: number;
+    northM: number;
+    eastM: number;
+    tvdM: number;
+    vSecM: number;
+  };
+  recentSurveys: Array<{
+    md: number;
+    incDeg: number;
+    aziDeg: number;
+    northM?: number;
+    eastM?: number;
+    tvdM?: number;
+    vSecM?: number;
+  }>;
+  realtime: {
+    latest: ProjectAheadRealtimeSample;
+    recent: ProjectAheadRealtimeSample[];
+  };
+  policy: {
+    maxProjectionAdvanceM: number;
+    maxAllowedSampleGapMs: number;
+    trendMinRecentSurveys: number;
+    trendMaxAziSpanDeg: number;
+    inc2dBlendWeight: number;
+    slideMinRpmForRotate: number;
+    slideMaxRpmForSlide: number;
+    minRopMPerHrForDrilling: number;
+    motorBendDeg: number | null;
+    incNearBitCompKb: number;
+    staleSignalThresholdMs: number;
+    telemetryLagSec: number;
+  };
+  derivation: {
+    rpmSlideMax: number;
+    rpmRotateMin: number;
+    minRopForDrilling: number;
+    minStableSlideSamples: number;
+    minStableSlideDurationMs: number;
+    minStableSlideAdvanceM: number;
+    tfStabilityToleranceDeg: number;
+    maxAllowedSampleGapMs: number;
+    compensationMode: string;
+    slideDeltaStartTrimSamples: number;
+    slideDeltaEndTrimSamples: number;
+    pumpOnLpm: number;
+  };
+  evaluationTimeMs: number;
+  vsaDeg: number;
+  pdp: {
+    dlsDegPerCL: number;
+    mode: number;
+    nearBitIncRad: number;
+    nearBitToolfaceHSRad: number;
+    rpm: number;
+    ropMPerHr: number;
+    useMetricMD: boolean;
+  };
+}
+
+export interface ProjectAheadRealtimeSample {
+  id: string;
+  sampleTimeMs: number;
+  depthBitM: number | null;
+  depthHoleM: number | null;
+  incNearBitRawDeg: number | null;
+  toolfaceRawDeg: number | null;
+  rpm: number | null;
+  ropMPerHr: number | null;
+  pumpTotalLpm: number | null;
+  rigStateHint?: string;
+  rigSubStateHint?: string;
+}
+
+export interface ProjectAheadResult {
+  methodId: string;
+  eligible: { ok: boolean; reasons: string[]; warnings: string[] };
+  state: {
+    mdProjM: number;
+    incProjDeg: number | null;
+    aziProjDeg: number | null;
+    northProjM: number;
+    eastProjM: number;
+    tvdProjM: number;
+  } | null;
+  confidence: {
+    totalScore: number;
+    confidenceClass: string;
+  };
+}
+
+export interface ProjectAheadEngineOutput {
+  primary: ProjectAheadResult;
+  alternates: ProjectAheadResult[];
+  selectionReason: string;
+  derived: {
+    rigState: { valid: boolean; value: string };
+    advanceMd: { valid: boolean; value: number };
+  };
+}
+
+const PROJECT_AHEAD_TIMEOUT_MS = 120000;
+const PROJECT_AHEAD_CHUNK = 64;
+
+export async function projectAheadBatch(
+  settings: AppSettings,
+  items: ProjectAheadContext[]
+): Promise<ProjectAheadEngineOutput[]> {
+  if (items.length === 0) return [];
+  const all: ProjectAheadEngineOutput[] = new Array(items.length);
+  for (let offset = 0; offset < items.length; offset += PROJECT_AHEAD_CHUNK) {
+    const chunk = items.slice(offset, offset + PROJECT_AHEAD_CHUNK);
+    const reply = await postJson<{ items: ProjectAheadContext[] }, { outputs: ProjectAheadEngineOutput[] }>(
+      `${settings.bridgeUrl}/api/project-ahead-batch`,
+      { items: chunk },
+      PROJECT_AHEAD_TIMEOUT_MS
+    );
+    for (let i = 0; i < chunk.length; i += 1) {
+      all[offset + i] = reply.outputs[i];
+    }
+  }
+  return all;
+}

@@ -9,10 +9,8 @@ import {
   sortBHAsByStartRow,
   type BHAWithStartRow
 } from "./bhaSurvey";
-import { computeMwdBatch, recalcChainFromAnchor } from "./bridgeClient";
-import { deriveRealtimeSignals } from "./deriveRealtimeSignals";
+import { computeMwdBatch, projectAheadBatch, recalcChainFromAnchor, type ProjectAheadContext, type ProjectAheadRealtimeSample } from "./bridgeClient";
 import { defaultProjectionPolicy } from "../settings/defaults";
-import { runProjectionEngine, type ProjectionPolicyRuntime } from "./projectionEngine";
 import { vsecIncrementM } from "./projectionMath";
 import { degToRad, radToDeg, NANOTESLA_PER_GAUSS } from "./units";
 
@@ -190,20 +188,40 @@ function toGauss(value: number, unit: AppSettings["qc"]["magInputUnit"]): number
   return value;
 }
 
-function projectionPolicyRuntime(settings: AppSettings, motorBendDeg: number | null): ProjectionPolicyRuntime {
+function projectionPolicyRuntime(settings: AppSettings, motorBendDeg: number | null) {
   const p = { ...defaultProjectionPolicy, ...(settings.projection ?? {}) };
   const der = { ...defaultProjectionPolicy.derivation, ...(p.derivation ?? {}) };
+  return { p, der, motorBendDeg };
+}
+
+function computedRowPumpTotal(row: ComputedRow): number | null {
+  if (row.pumpRateTotalLpm !== null && Number.isFinite(row.pumpRateTotalLpm)) {
+    return Math.max(0, row.pumpRateTotalLpm);
+  }
+  let t = 0;
+  let any = false;
+  for (const p of [row.pumpRate1Lpm, row.pumpRate2Lpm, row.pumpRate3Lpm]) {
+    if (p !== null && Number.isFinite(p)) {
+      t += Math.max(0, p);
+      any = true;
+    }
+  }
+  return any ? t : null;
+}
+
+function rowToProjectSample(row: ComputedRow): ProjectAheadRealtimeSample {
   return {
-    maxProjectionAdvanceM: p.maxAdvanceM,
-    maxAllowedSampleGapMs: der.maxAllowedSampleGapMs,
-    trendMinRecentSurveys: p.trendMinRecentSurveys,
-    trendMaxAziSpanDeg: p.trendMaxAziSpanDeg,
-    inc2dBlendWeight: p.inc2dBlendWeight,
-    slideMinRpmForRotate: p.slideMinRpmForRotate,
-    slideMaxRpmForSlide: p.slideMaxRpmForSlide,
-    minRopMPerHrForDrilling: p.minRopMPerHrForDrilling,
-    motorBendDeg,
-    incNearBitCompKb: p.incNearBitCompKb
+    id: `rt-${row.rowIndex}`,
+    sampleTimeMs: parseRowTimeMs(row.timestamp, row.rowIndex),
+    depthBitM: row.md,
+    depthHoleM: row.holeDepthM,
+    incNearBitRawDeg: row.nearBitIncDeg,
+    toolfaceRawDeg: row.toolfaceDeg,
+    rpm: row.rpm,
+    ropMPerHr: row.ropMPerHr,
+    pumpTotalLpm: computedRowPumpTotal(row),
+    rigStateHint: row.rigState ?? undefined,
+    rigSubStateHint: row.rigSubState ?? undefined
   };
 }
 
@@ -811,7 +829,7 @@ async function computeSurveysFromPreparedRows(
     }
   }
 
-  // Fill coordinates: accepted surveys use solved coordinates; non-survey rows use projection engine from last accepted survey.
+  // Fill coordinates: accepted surveys use solved coordinates; non-survey rows use Go multi-method projection.
   const lastSolvedBySidetrack = new Map<number, SolvedSurvey>();
   const recentAcceptedBySidetrack = new Map<number, Array<{ md: number; incDeg: number; aziDeg: number }>>();
   const lastMdBySidetrack = new Map<number, number>();
@@ -823,6 +841,10 @@ async function computeSurveysFromPreparedRows(
       lastMdBySidetrack.set(sidetrackId, tied.md);
     }
   }
+
+  type ProjJob = { rowIdx: number; base: SolvedSurvey; ctx: ProjectAheadContext };
+  const projJobs: ProjJob[] = [];
+
   for (let i = 0; i < out.length; i += 1) {
     const solved = solvedByRow.get(i);
     if (solved) {
@@ -847,28 +869,47 @@ async function computeSurveysFromPreparedRows(
     const md = out[i].md;
     const base = lastSolvedBySidetrack.get(out[i].sidetrackId);
     if (md !== null && base && md >= base.md && out[i].rigState === "DRILLING") {
-      const advanceGeomM = md - base.md;
-      const projFull = { ...defaultProjectionPolicy, ...(settings.projection ?? {}) };
-      const derPol = { ...defaultProjectionPolicy.derivation, ...(projFull.derivation ?? {}) };
-      const policyRt = projectionPolicyRuntime(settings, motorBendDegForRow(i));
+      const { p: projFull, der: derPol, motorBendDeg } = projectionPolicyRuntime(settings, motorBendDegForRow(i));
       const recentFull = recentAcceptedBySidetrack.get(out[i].sidetrackId) ?? [];
       const recentForTrend = recentFull.filter((s) => s.md < base.md).slice(-12);
       const maxWin = Math.max(1, Math.floor(projFull.maxRealtimeWindowRows ?? 400));
-      // Causal window: indices ≤ i only, same sidetrack. Include prior projection rows for raw RT
-      // channels (near-bit/TF/depth); deriveRealtimeSignals does not treat IncProj as survey truth.
       const windowTrim = out
         .slice(Math.max(0, i - maxWin + 1), i + 1)
         .filter((r) => r.sidetrackId === out[i].sidetrackId);
       const evalMs = parseRowTimeMs(out[i].timestamp, out[i].rowIndex);
-      const derived = deriveRealtimeSignals({
-        surveyAnchor: { mdM: base.md },
-        latestRow: out[i],
-        windowRows: windowTrim,
-        evaluationTimeMs: evalMs,
-        staleSignalThresholdMs: projFull.staleSignalThresholdMs ?? defaultProjectionPolicy.staleSignalThresholdMs,
-        motorBendDeg: motorBendDegForRow(i),
-        incNearBitCompKb: projFull.incNearBitCompKb,
-        derivationPolicy: {
+      const latestSample = rowToProjectSample(out[i]);
+      const recentSamples = windowTrim.map(rowToProjectSample);
+      const ctx: ProjectAheadContext = {
+        base: {
+          md: base.md,
+          incDeg: base.incDeg,
+          aziDeg: base.aziDeg,
+          northM: base.ns,
+          eastM: base.ew,
+          tvdM: base.tvd,
+          vSecM: base.vsec
+        },
+        recentSurveys: recentForTrend.map((s) => ({
+          md: s.md,
+          incDeg: s.incDeg,
+          aziDeg: s.aziDeg
+        })),
+        realtime: { latest: latestSample, recent: recentSamples },
+        policy: {
+          maxProjectionAdvanceM: projFull.maxAdvanceM,
+          maxAllowedSampleGapMs: derPol.maxAllowedSampleGapMs,
+          trendMinRecentSurveys: projFull.trendMinRecentSurveys,
+          trendMaxAziSpanDeg: projFull.trendMaxAziSpanDeg,
+          inc2dBlendWeight: projFull.inc2dBlendWeight,
+          slideMinRpmForRotate: projFull.slideMinRpmForRotate,
+          slideMaxRpmForSlide: projFull.slideMaxRpmForSlide,
+          minRopMPerHrForDrilling: projFull.minRopMPerHrForDrilling,
+          motorBendDeg,
+          incNearBitCompKb: projFull.incNearBitCompKb,
+          staleSignalThresholdMs: projFull.staleSignalThresholdMs ?? defaultProjectionPolicy.staleSignalThresholdMs,
+          telemetryLagSec: 0
+        },
+        derivation: {
           rpmSlideMax: projFull.slideMaxRpmForSlide,
           rpmRotateMin: projFull.slideMinRpmForRotate,
           minRopForDrilling: projFull.minRopMPerHrForDrilling,
@@ -882,53 +923,71 @@ async function computeSurveysFromPreparedRows(
           slideDeltaEndTrimSamples: derPol.slideDeltaEndTrimSamples,
           pumpOnLpm: settings.surveyDepth.pumpOnLpm
         },
-        maxProjectionAdvanceM: projFull.maxAdvanceM
-      });
-      const advanceM =
-        derived.advanceMd.value !== null && Number.isFinite(derived.advanceMd.value)
-          ? derived.advanceMd.value
-          : advanceGeomM;
-      const engineOut = runProjectionEngine({
-        base: {
-          md: base.md,
-          incDeg: base.incDeg,
-          aziDeg: base.aziDeg,
-          northM: base.ns,
-          eastM: base.ew,
-          tvdM: base.tvd,
-          vsecM: base.vsec
-        },
-        advanceM,
-        derived,
         evaluationTimeMs: evalMs,
-        recentAccepted: recentForTrend,
-        policy: policyRt,
-        vsaDeg: settings.vsaDeg
-      });
-      const pr = engineOut.primary;
-      const st = pr.state;
-      if (st) {
-        out[i].tvd = st.tvdProjM;
-        out[i].ns = st.northProjM;
-        out[i].ew = st.eastProjM;
-        out[i].incComputedDeg = st.incProjDeg;
-        out[i].aziComputedDeg = st.aziProjDeg;
-        out[i].vsec =
-          base.vsec +
-          vsecIncrementM(st.northProjM - base.ns, st.eastProjM - base.ew, settings.vsaDeg);
-      }
-      out[i].isProjection = true;
-      out[i].projectionAdvanceMdM = advanceM;
-      out[i].projectionMethodId = pr.methodId;
-      out[i].projectionConfidenceClass = pr.confidence.confidenceClass;
-      out[i].projectionConfidenceScore = pr.confidence.totalScore;
-      out[i].projectionSelectionReason = engineOut.selectionReason;
-      out[i].derivedRigState = derived.rigState.value;
-      out[i].derivedAdvanceMdM = derived.advanceMd.value;
+        vsaDeg: settings.vsaDeg,
+        pdp: {
+          dlsDegPerCL: 0,
+          mode: 2,
+          nearBitIncRad: 0,
+          nearBitToolfaceHSRad: 0,
+          rpm: out[i].rpm ?? 0,
+          ropMPerHr: out[i].ropMPerHr ?? 0,
+          useMetricMD: true
+        }
+      };
+      projJobs.push({ rowIdx: i, base, ctx });
+      // Preserve MD chain progression while awaiting batch (same as previous single-pass loop).
       const prevMd = lastMdBySidetrack.get(out[i].sidetrackId);
       out[i].cl = prevMd !== undefined ? md - prevMd : null;
       lastMdBySidetrack.set(out[i].sidetrackId, md);
-      // Do not add projection rows to any RT signal pool (causal hygiene).
+    }
+  }
+
+  if (projJobs.length > 0) {
+    try {
+      const outputs = await projectAheadBatch(
+        settings,
+        projJobs.map((j) => j.ctx)
+      );
+      for (let j = 0; j < projJobs.length; j += 1) {
+        const { rowIdx, base } = projJobs[j];
+        const engineOut = outputs[j];
+        if (!engineOut) {
+          errors.push(`project_ahead_row_${rowIdx} empty_output`);
+          continue;
+        }
+        const pr = engineOut.primary;
+        const st = pr.state;
+        if (st) {
+          out[rowIdx].tvd = st.tvdProjM;
+          out[rowIdx].ns = st.northProjM;
+          out[rowIdx].ew = st.eastProjM;
+          out[rowIdx].incComputedDeg = st.incProjDeg;
+          out[rowIdx].aziComputedDeg = st.aziProjDeg;
+          out[rowIdx].vsec =
+            base.vsec + vsecIncrementM(st.northProjM - base.ns, st.eastProjM - base.ew, settings.vsaDeg);
+        }
+        out[rowIdx].isProjection = true;
+        const advanceM =
+          engineOut.derived?.advanceMd?.valid && Number.isFinite(engineOut.derived.advanceMd.value)
+            ? engineOut.derived.advanceMd.value
+            : out[rowIdx].md !== null
+              ? out[rowIdx].md - base.md
+              : null;
+        out[rowIdx].projectionAdvanceMdM = advanceM;
+        out[rowIdx].projectionMethodId = pr.methodId;
+        out[rowIdx].projectionConfidenceClass = pr.confidence.confidenceClass;
+        out[rowIdx].projectionConfidenceScore = pr.confidence.totalScore;
+        out[rowIdx].projectionSelectionReason = engineOut.selectionReason;
+        out[rowIdx].derivedRigState = engineOut.derived?.rigState?.valid
+          ? engineOut.derived.rigState.value
+          : null;
+        out[rowIdx].derivedAdvanceMdM = engineOut.derived?.advanceMd?.valid
+          ? engineOut.derived.advanceMd.value
+          : null;
+      }
+    } catch (err) {
+      errors.push(`project_ahead_batch ${String(err)}`);
     }
   }
 }
