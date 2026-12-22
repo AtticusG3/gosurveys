@@ -47,6 +47,7 @@ Write-Host "[build-bridge] Building $outName (GOOS=$env:GOOS GOARCH=$env:GOARCH)
 Push-Location $bridgeDir
 try {
     go build -o $outPath ./cmd/bridge
+    if ($LASTEXITCODE -ne 0) { throw "go build failed (exit $LASTEXITCODE)" }
     Write-Host "[build-bridge] Output: $outPath"
 } finally {
     Pop-Location
