@@ -20,7 +20,6 @@ import {
 } from "./persistence";
 import { canonicalToPipelineInput } from "./normalise";
 import { normalizedFrameToCanonical, rawRowToNormalizeFrame } from "./goNormalizeAdapter";
-import { refreshSurveyStationsForSession } from "./surveyExtract";
 
 const DEFAULT_WELL_ID = "well-default";
 const INGEST_RULES_VERSION = 1;
@@ -347,7 +346,6 @@ export async function ingestCsvFile(
 
     const parseMs = performance.now() - parseStartedMs;
     const finalizeStartedMs = performance.now();
-    refreshSurveyStationsForSession(db, sessionId, settings);
     schedulePersistIngestDb();
     return {
       sessionId,
@@ -464,7 +462,6 @@ export async function ingestCsvChunks(
       onProgress({ phase: "finalizing", rowsRead, insertedRows: inserted, rejectedRows: rejected });
     }
     const finalizeStartedMs = performance.now();
-    refreshSurveyStationsForSession(db, sessionId, settings);
     schedulePersistIngestDb();
     return {
       sessionId,
@@ -539,7 +536,6 @@ export async function ingestWitsMergedFrames(
   const persisted = await persistNormalizedBatch(db, settings, sessionId, pending, sctx.normalizeCheckpoint);
   sctx.normalizeCheckpoint = persisted.checkpoint;
 
-  refreshSurveyStationsForSession(db, sessionId, settings);
   schedulePersistIngestDb();
   return { sessionId, insertedRows: persisted.inserted, rejected: persisted.rejected };
 }

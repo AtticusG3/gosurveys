@@ -1,34 +1,5 @@
-import { bTotalGaussFromNanotesla, degToRad, radToDeg } from "./units";
+import { bTotalGaussFromNanotesla, degToRad, NANOTESLA_PER_GAUSS, radToDeg } from "./units";
 import type { AppSettings } from "../data/types";
-
-interface MwdRequest {
-  gx: number;
-  gy: number;
-  gz: number;
-  bx: number;
-  by: number;
-  bz: number;
-  btotal: number;
-  dipAngle: number;
-  decl: number;
-  gridconv: number;
-  lat: number;
-  lon: number;
-  applyAxial: boolean;
-  gate: {
-    mode: AppSettings["geomagnetic"]["sucopGate"]["mode"];
-    enableObservability: number;
-    disableObservability: number;
-    useMinPredictedAxialField: boolean;
-    minPredictedAxialField: number;
-    useMaxTotalFieldError: boolean;
-    maxTotalFieldError: number;
-    useMaxAxialFieldError: boolean;
-    maxAxialFieldError: number;
-    hasPreviousState: boolean;
-    previousState: "ENABLED" | "DISABLED";
-  };
-}
 
 export interface SucopGateDiagnostics {
   mode: AppSettings["geomagnetic"]["sucopGate"]["mode"];
@@ -100,6 +71,16 @@ interface RecalcReply {
   }>;
 }
 
+/** The solver works in gauss; settings and the UI use nT. */
+function gateInNanotesla(gate: SucopGateDiagnostics): SucopGateDiagnostics {
+  return {
+    ...gate,
+    predictedAxial: gate.predictedAxial * NANOTESLA_PER_GAUSS,
+    totalFieldError: gate.totalFieldError * NANOTESLA_PER_GAUSS,
+    axialFieldError: gate.axialFieldError * NANOTESLA_PER_GAUSS
+  };
+}
+
 const BRIDGE_TIMEOUT_MS = 8000;
 const MWD_BATCH_TIMEOUT_MS = 180000;
 const MWD_BATCH_CHUNK_SIZE = 256;
@@ -136,53 +117,6 @@ async function postJson<TReq, TReply>(url: string, body: TReq, timeoutMs = BRIDG
   throw new Error(`bridge_unreachable url=${url} reason=${reason}`);
 }
 
-export async function computeMwd(settings: AppSettings, row: {
-  gx: number;
-  gy: number;
-  gz: number;
-  bx: number;
-  by: number;
-  bz: number;
-}): Promise<MwdSolvedResult> {
-  const gate = settings.geomagnetic.sucopGate;
-  const req: MwdRequest = {
-    gx: row.gx,
-    gy: row.gy,
-    gz: row.gz,
-    bx: row.bx,
-    by: row.by,
-    bz: row.bz,
-    btotal: bTotalGaussFromNanotesla(settings.geomagnetic.bTotal),
-    dipAngle: degToRad(settings.geomagnetic.dipAngleDeg),
-    decl: degToRad(settings.geomagnetic.declinationDeg),
-    gridconv: degToRad(settings.geomagnetic.gridConvergenceDeg),
-    lat: degToRad(settings.geomagnetic.latitudeDeg),
-    lon: degToRad(settings.geomagnetic.longitudeDeg),
-    applyAxial: settings.geomagnetic.applyAxial,
-    gate: {
-      mode: gate.mode,
-      enableObservability: gate.enableObservability,
-      disableObservability: gate.disableObservability,
-      useMinPredictedAxialField: gate.useMinPredictedAxialField,
-      minPredictedAxialField: gate.minPredictedAxialField,
-      useMaxTotalFieldError: gate.useMaxTotalFieldError,
-      maxTotalFieldError: gate.maxTotalFieldError,
-      useMaxAxialFieldError: gate.useMaxAxialFieldError,
-      maxAxialFieldError: gate.maxAxialFieldError,
-      hasPreviousState: false,
-      previousState: "DISABLED"
-    }
-  };
-  const reply = await postJson<MwdRequest, MwdReply>(`${settings.bridgeUrl}/api/mwd-station`, req);
-  return {
-    tfDeg: radToDeg(reply.toolface),
-    incDeg: radToDeg(reply.inc),
-    aziDeg: radToDeg(reply.aziCorrected),
-    gate: reply.gate,
-    bzCorrApplied: reply.bzCorrApplied
-  };
-}
-
 export async function computeMwdBatch(
   settings: AppSettings,
   rows: Array<{ gx: number; gy: number; gz: number; bx: number; by: number; bz: number }>
@@ -205,11 +139,11 @@ export async function computeMwdBatch(
       enableObservability: gate.enableObservability,
       disableObservability: gate.disableObservability,
       useMinPredictedAxialField: gate.useMinPredictedAxialField,
-      minPredictedAxialField: gate.minPredictedAxialField,
+      minPredictedAxialField: gate.minPredictedAxialField / NANOTESLA_PER_GAUSS,
       useMaxTotalFieldError: gate.useMaxTotalFieldError,
-      maxTotalFieldError: gate.maxTotalFieldError,
+      maxTotalFieldError: gate.maxTotalFieldError / NANOTESLA_PER_GAUSS,
       useMaxAxialFieldError: gate.useMaxAxialFieldError,
-      maxAxialFieldError: gate.maxAxialFieldError,
+      maxAxialFieldError: gate.maxAxialFieldError / NANOTESLA_PER_GAUSS,
       hasPreviousState: false,
       previousState: "DISABLED" as const
     }
@@ -242,24 +176,12 @@ export async function computeMwdBatch(
         tfDeg: radToDeg(r.toolface),
         incDeg: radToDeg(r.inc),
         aziDeg: radToDeg(r.aziCorrected),
-        gate: r.gate,
+        gate: gateInNanotesla(r.gate),
         bzCorrApplied: r.bzCorrApplied
       };
     }
   }
   return { results: allResults, errors: allErrors };
-}
-
-export async function recalcChain(settings: AppSettings, stations: ChainStation[]): Promise<ChainStation[]> {
-  return recalcChainFromAnchor(settings, stations, {
-    md: settings.anchor.md,
-    inc: settings.anchor.incDeg,
-    azi: settings.anchor.aziDeg,
-    tvd: settings.anchor.tvd,
-    ns: settings.anchor.ns,
-    ew: settings.anchor.ew,
-    vSec: 0
-  });
 }
 
 export async function recalcChainFromAnchor(
@@ -388,12 +310,12 @@ export async function normalizeBatch(
 
   for (let offset = 0; offset < frames.length; offset += NORMALIZE_BATCH_CHUNK_SIZE) {
     const chunk = frames.slice(offset, offset + NORMALIZE_BATCH_CHUNK_SIZE);
-    const req = {
+    const req: { frames: NormalizeFrameIn[]; config: typeof cfg; checkpoint?: NormalizeCheckpoint } = {
       frames: chunk,
       config: cfg,
       checkpoint: checkpoint ?? undefined
     };
-    const reply = await postJson<typeof req, NormalizeBatchResult>(
+    const reply: NormalizeBatchResult = await postJson<typeof req, NormalizeBatchResult>(
       `${settings.bridgeUrl}/api/normalize-batch`,
       req,
       NORMALIZE_BATCH_TIMEOUT_MS
@@ -464,15 +386,6 @@ export interface ProjectAheadContext {
   };
   evaluationTimeMs: number;
   vsaDeg: number;
-  pdp: {
-    dlsDegPerCL: number;
-    mode: number;
-    nearBitIncRad: number;
-    nearBitToolfaceHSRad: number;
-    rpm: number;
-    ropMPerHr: number;
-    useMetricMD: boolean;
-  };
 }
 
 export interface ProjectAheadRealtimeSample {

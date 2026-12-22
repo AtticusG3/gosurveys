@@ -33,8 +33,7 @@ CSV / WITS adapter (TS/Rust)
 | WITS TCP (Rust) + merge cache | Frame merge; map to `RawRow` including Inc/Azi/TF/near-bit when mapped. |
 | Go `ingest` | Sanitize, validate, empty/warmup filter, near-dedupe, **OpsLKG** fill, SurveySparse/RtSparse never fill. |
 | Persistence | sql.js schema v2; upsert canonical rows; rejected_records audit. |
-| Survey extract | Stations from cleaned canonical rows. |
-| Downstream | Causal projection windows (index ≤ i, same sidetrack). |
+| Downstream | Surveys and projections, from cleaned rows only. |
 
 ### Channel classes (Go)
 
@@ -50,7 +49,7 @@ Chunked normalize carries an LKG **checkpoint** so causal replay stays correct a
 
 **SQLite** via sql.js (`INGEST_SCHEMA_VERSION = 2`). Channel freshness lives in `provenance_json.channelMeta`.
 
-Tables unchanged from v1 (wells, sessions, source_records, canonical_telemetry, survey_*, rejected_records, …).
+Tables unchanged from v1 (wells, sessions, source_records, canonical_telemetry, rejected_records, …).
 
 ## 3. Workflows
 
@@ -59,7 +58,7 @@ Tables unchanged from v1 (wells, sessions, source_records, canonical_telemetry, 
 1. Insert session + `source_records` per line.
 2. Build `NormalizeFrameIn[]`; call Go `normalizeBatch` (checkpointed chunks).
 3. Persist accepted frames; write rejects from Go reason codes.
-4. `refreshSurveyStationsForSession` → optional `runDownstreamFromStore`.
+4. Optional `runDownstreamFromStore`.
 
 ### WITS
 
@@ -69,7 +68,7 @@ Tables unchanged from v1 (wells, sessions, source_records, canonical_telemetry, 
 
 ### Pipeline causality
 
-Projection RT windows use `out[0..i]` filtered to the current sidetrack only. Projections are not treated as survey truth; accepted surveys alone update `lastSolved`.
+Each projection uses the last accepted survey and its own row only. Projections are not treated as survey truth; accepted surveys alone update `lastSolved`.
 
 ## 4. Tests
 

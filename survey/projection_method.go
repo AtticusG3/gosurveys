@@ -21,7 +21,6 @@ func init() {
 		trendNMethod{},
 		inc2dMethod{},
 		slide3dMethod{},
-		pdpDeadReckonMethod{},
 	)
 }
 
@@ -41,7 +40,23 @@ func DefaultProjectionMethods() []ProjectionMethod {
 	return out
 }
 
-// RunProjectionEngine derives signals if needed, runs all registered methods, ranks, and selects primary.
+// selectionOrder lists the methods the engine may pick, best first. A method earns a place by beating a
+// straight hold in TestBacktestEngineBeatsHoldingStraight; the others still run, as alternates to compare.
+// Confidence scores do not decide: ranking by them did worse than holding straight.
+var selectionOrder = []string{MethodIncNearBitComp2D, MethodTangent}
+
+func selectPrimary(candidates []ProjectionResult) (ProjectionResult, string) {
+	for _, id := range selectionOrder {
+		for _, c := range candidates {
+			if c.MethodID == id {
+				return c, "backtest_order"
+			}
+		}
+	}
+	return candidates[0], "first_eligible" // custom method sets only
+}
+
+// RunProjectionEngine derives signals if needed, runs all registered methods, and selects primary.
 func RunProjectionEngine(ctx ProjectionContext) ProjectionEngineOutput {
 	derived := ctx.Derived
 	var derivedVal DerivedRealtimeSignals
@@ -97,52 +112,7 @@ func RunProjectionEngine(ctx ProjectionContext) ProjectionEngineOutput {
 		}
 	}
 
-	// Rank by score descending.
-	for i := 0; i < len(candidates); i++ {
-		for j := i + 1; j < len(candidates); j++ {
-			if candidates[j].Confidence.TotalScore > candidates[i].Confidence.TotalScore {
-				candidates[i], candidates[j] = candidates[j], candidates[i]
-			}
-		}
-	}
-
-	primary := candidates[0]
-	reason := "highest_confidence_score"
-
-	var slideRes, trendRes, pdpRes *ProjectionResult
-	for i := range candidates {
-		c := &candidates[i]
-		switch c.MethodID {
-		case MethodSlide3D:
-			slideRes = c
-		case MethodTrendN:
-			trendRes = c
-		case MethodPDPDeadReckon:
-			pdpRes = c
-		}
-	}
-
-	rs := RigUnknown
-	if derived.RigState.Valid {
-		rs = derived.RigState.Value
-	}
-	sliding := rs == RigDrillingSlide
-	rotating := rs == RigDrillingRotate
-	rocking := rs == RigDrillingUnknown
-
-	if sliding && slideRes != nil && trendRes != nil &&
-		slideRes.Confidence.TotalScore+5 >= trendRes.Confidence.TotalScore {
-		primary = *slideRes
-		reason = "tie_break_prefer_slide_when_slide_like"
-	} else if rotating && trendRes != nil && slideRes != nil &&
-		trendRes.Confidence.TotalScore+5 >= slideRes.Confidence.TotalScore {
-		primary = *trendRes
-		reason = "tie_break_prefer_trend_when_rotating"
-	} else if rocking && pdpRes != nil && slideRes == nil &&
-		pdpRes.Confidence.TotalScore+3 >= primary.Confidence.TotalScore {
-		primary = *pdpRes
-		reason = "tie_break_prefer_pdp_when_rocking_no_slide"
-	}
+	primary, reason := selectPrimary(candidates)
 
 	alternates := make([]ProjectionResult, 0, len(candidates)-1)
 	for _, c := range candidates {

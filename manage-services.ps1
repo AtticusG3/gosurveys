@@ -16,21 +16,13 @@ $LogDir = Join-Path $RepoRoot ".service-logs"
 
 $Services = @(
   @{
-    Name = "rpc"
-    DisplayName = "Wellbore RPC"
-    Port = 9280
-    StartupTimeoutMs = 45000
-    WorkingDir = $RepoRoot
-    Launch = 'go run ./cmd/wellbore-survey-rpc -listen 127.0.0.1:9280'
-  },
-  @{
     Name = "bridge"
     DisplayName = "HTTP Bridge"
     Port = 9380
     StartupTimeoutMs = 45000
     WorkingDir = $BridgeRoot
     # Single-quoted RHS avoids embedded " in -Command (breaks Start-Process argument parsing).
-    Launch = '$env:WBS_RPC_TARGET=''127.0.0.1:9280''; $env:WBS_BRIDGE_LISTEN=''127.0.0.1:9380''; go run ./cmd/bridge'
+    Launch = '$env:WBS_BRIDGE_LISTEN=''127.0.0.1:9380''; go run ./cmd/bridge'
   },
   @{
     Name = "tauri"
@@ -273,7 +265,7 @@ function Start-All([switch]$ForceExistingKill) {
     Start-ServiceByDefinition -Service $svc -State $state -ForceExistingKill:$ForceExistingKill
     Save-State -state $state
   }
-  Write-Host "[DONE] all services started in order: rpc -> bridge -> tauri"
+  Write-Host "[DONE] all services started in order: bridge -> tauri"
 }
 
 function Stop-All([switch]$ForceStop) {
@@ -286,7 +278,7 @@ function Stop-All([switch]$ForceStop) {
     Stop-ServiceByDefinition -Service $svc -State $state -ForceKillOnly:$ForceStop
     Save-State -state $state
   }
-  Write-Host "[DONE] all services stopped in order: tauri -> bridge -> rpc"
+  Write-Host "[DONE] all services stopped in order: tauri -> bridge"
 }
 
 function Show-Status {
@@ -327,10 +319,9 @@ function Invoke-BuildStep([string]$Label, [string]$WorkingDir, [string]$Command)
 }
 
 function Invoke-BuildAll {
-  Invoke-BuildStep -Label "rpc" -WorkingDir $RepoRoot -Command "go build ./cmd/wellbore-survey-rpc"
   Invoke-BuildStep -Label "bridge" -WorkingDir $BridgeRoot -Command "go build ./cmd/bridge"
   Invoke-BuildStep -Label "frontend" -WorkingDir $AppRoot -Command "npm run build"
-  Write-Host "[DONE] build completed: rpc -> bridge -> frontend"
+  Write-Host "[DONE] build completed: bridge -> frontend"
 }
 
 switch ($Action) {

@@ -17,6 +17,8 @@ const gate = {
 };
 
 vi.mock("../compute/bridgeClient", () => ({
+  projectAheadBatch: vi.fn(async (_settings: unknown, items: unknown[]) =>
+    items.map(() => ({ primary: { methodId: "tangent", state: null, confidence: {} }, alternates: [] }))),
   computeMwdBatch: vi.fn(async (_settings: unknown, rows: unknown[]) => ({
     results: (rows as unknown[]).map(() => ({
       tfDeg: 45,

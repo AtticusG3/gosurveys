@@ -128,42 +128,6 @@ function applyV1(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_canonical_session_seq ON canonical_telemetry(session_id, sequence_index);
     CREATE INDEX IF NOT EXISTS idx_canonical_session_time ON canonical_telemetry(session_id, event_time_ms);
 
-    CREATE TABLE IF NOT EXISTS survey_stations (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL REFERENCES ingest_sessions(id) ON DELETE CASCADE,
-      station_index INTEGER NOT NULL,
-      anchor_canonical_row_id TEXT NOT NULL REFERENCES canonical_telemetry(id) ON DELETE CASCADE,
-      event_time_ms INTEGER NOT NULL,
-      nominal_survey_depth_m REAL,
-      pre_pumps_on_depth_m REAL,
-      first_component_depth_m REAL,
-      inc_deg REAL, azi_deg REAL, toolface_deg REAL,
-      gx REAL, gy REAL, gz REAL,
-      bx REAL, by REAL, bz REAL,
-      quality_flags INTEGER NOT NULL DEFAULT 0,
-      provenance_json TEXT NOT NULL DEFAULT '{}',
-      UNIQUE(session_id, station_index)
-    );
-
-    CREATE TABLE IF NOT EXISTS survey_components (
-      id TEXT PRIMARY KEY,
-      survey_station_id TEXT NOT NULL REFERENCES survey_stations(id) ON DELETE CASCADE,
-      component_index INTEGER NOT NULL,
-      canonical_row_id TEXT NOT NULL REFERENCES canonical_telemetry(id) ON DELETE CASCADE,
-      role TEXT,
-      UNIQUE(survey_station_id, component_index)
-    );
-
-    CREATE TABLE IF NOT EXISTS depth_events (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL REFERENCES ingest_sessions(id) ON DELETE CASCADE,
-      canonical_row_id TEXT REFERENCES canonical_telemetry(id) ON DELETE SET NULL,
-      kind TEXT NOT NULL,
-      depth_m REAL NOT NULL,
-      event_time_ms INTEGER NOT NULL,
-      note TEXT
-    );
-
     CREATE TABLE IF NOT EXISTS rejected_records (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL REFERENCES ingest_sessions(id) ON DELETE CASCADE,
@@ -176,16 +140,6 @@ function applyV1(db: Database): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_rejected_session ON rejected_records(session_id, created_at_ms);
-
-    CREATE TABLE IF NOT EXISTS validation_issues (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL REFERENCES ingest_sessions(id) ON DELETE CASCADE,
-      canonical_row_id TEXT REFERENCES canonical_telemetry(id) ON DELETE SET NULL,
-      severity TEXT NOT NULL,
-      code TEXT NOT NULL,
-      message TEXT NOT NULL,
-      created_at_ms INTEGER NOT NULL
-    );
 
     CREATE TABLE IF NOT EXISTS app_meta (
       key TEXT PRIMARY KEY,

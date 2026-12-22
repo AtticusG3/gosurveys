@@ -75,10 +75,15 @@ func DeriveRealtimeSignals(in DeriveInput) DerivedRealtimeSignals {
 				},
 			}
 		} else {
+			// Rotation averages the bend out and leaves toolface meaningless, so only a slide is compensated.
+			motorBendDeg := in.MotorBendDeg
+			if rigState.Value == RigDrillingRotate {
+				motorBendDeg = floatPtr(0)
+			}
 			comp := deriveIncNearBitCompValue(
 				*latest.IncNearBitRawDeg,
 				latest.ToolfaceRawDeg,
-				in.MotorBendDeg,
+				motorBendDeg,
 				in.IncNearBitCompKb,
 				d.CompensationMode,
 			)
@@ -359,10 +364,13 @@ func circularStdDevDeg(anglesDeg []float64) float64 {
 	}
 	n := float64(len(anglesDeg))
 	rlen := math.Hypot(sx/n, sy/n)
-	if rlen <= 1e-15 || rlen >= 1 {
+	if rlen >= 1 {
 		return 0
 	}
-	return math.Sqrt(math.Max(0, -2*math.Log(rlen)))
+	if rlen <= 1e-15 {
+		return math.Inf(1) // no preferred direction at all
+	}
+	return RadToDeg(math.Sqrt(-2 * math.Log(rlen)))
 }
 
 func medianFloat(nums []float64) (float64, bool) {

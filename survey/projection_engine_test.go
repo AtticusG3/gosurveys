@@ -31,7 +31,7 @@ func TestIntegrateConstantCurvaturePureDrop(t *testing.T) {
 	}
 }
 
-func TestRunProjectionEngineRunsFiveMethods(t *testing.T) {
+func TestRunProjectionEngineRunsAllMethods(t *testing.T) {
 	depth := 110.0
 	hole := 110.5
 	incNB := 22.0
@@ -58,20 +58,19 @@ func TestRunProjectionEngineRunsFiveMethods(t *testing.T) {
 		Derivation:       DefaultDerivationPolicy(),
 		EvaluationTimeMs: 1_000_000,
 		VSADeg:           0,
-		PDP:              PDPExtras{UseMetricMD: true, NearBitIncRad: math.NaN(), NearBitToolfaceHSRad: math.NaN()},
 	}
 	// Build a short slide window so slide_3d can become eligible.
 	ctx.Realtime.Recent = synthesizeSlideWindow(depth-5, depth, 1_000_000-60_000, 1_000_000, 15)
 
 	out := RunProjectionEngine(ctx)
-	if len(out.AllResults) != 5 {
-		t.Fatalf("expected 5 methods, got %d", len(out.AllResults))
+	if len(out.AllResults) != 4 {
+		t.Fatalf("expected 4 methods, got %d", len(out.AllResults))
 	}
 	ids := map[string]bool{}
 	for _, r := range out.AllResults {
 		ids[r.MethodID] = true
 	}
-	for _, id := range []string{MethodTangent, MethodTrendN, MethodIncNearBitComp2D, MethodSlide3D, MethodPDPDeadReckon} {
+	for _, id := range []string{MethodTangent, MethodTrendN, MethodIncNearBitComp2D, MethodSlide3D} {
 		if !ids[id] {
 			t.Fatalf("missing method %s", id)
 		}
@@ -129,37 +128,5 @@ func TestConfidenceDistanceMonotonic(t *testing.T) {
 	s2 := distanceScore(100, 200)
 	if s2 >= s1 {
 		t.Fatalf("distance score should decrease with advance: %v vs %v", s1, s2)
-	}
-}
-
-func TestPDPMethodEligible(t *testing.T) {
-	depth := 120.0
-	hole := 120.2
-	rop := 25.0
-	rpm := 8.0
-	ctx := ProjectionContext{
-		Base: SurveyStationPose{MD: 100, IncDeg: 15, AziDeg: 0, NorthM: 0, EastM: 0, TvdM: 100},
-		Realtime: RealtimeWindow{
-			Latest: RealtimeSample{
-				SampleTimeMs: 1000, DepthBitM: &depth, DepthHoleM: &hole,
-				ROPMPerHr: &rop, RPM: &rpm, PumpTotalLpm: floatPtr(500),
-				RigStateHint: "DRILLING",
-			},
-		},
-		Policy:           DefaultProjectionPolicy(),
-		Derivation:       DefaultDerivationPolicy(),
-		EvaluationTimeMs: 1000,
-		PDP:              PDPExtras{UseMetricMD: true, NearBitIncRad: math.NaN(), NearBitToolfaceHSRad: math.NaN()},
-	}
-	m := pdpDeadReckonMethod{}
-	res := m.Project(ctx)
-	if !res.Eligible.OK || res.State == nil {
-		t.Fatalf("pdp ineligible: %#v", res.Eligible)
-	}
-	if res.Confidence.ConfidenceClass == ConfidenceHIGH {
-		t.Fatal("pdp must be capped at MEDIUM")
-	}
-	if res.State.MdProjM <= ctx.Base.MD {
-		t.Fatal("expected MD advance")
 	}
 }

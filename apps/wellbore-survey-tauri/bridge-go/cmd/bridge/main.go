@@ -400,16 +400,15 @@ func (s *server) projectAheadBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	embedded := false
+	// The maths runs in this process. Set WBS_RPC_TARGET to use a separate wellbore-survey-rpc server instead;
+	// the packaged app sets WBS_EMBEDDED so that a stray target on the machine cannot redirect it.
+	rpcTarget := os.Getenv("WBS_RPC_TARGET")
+	embedded := rpcTarget == ""
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("WBS_EMBEDDED"))) {
 	case "1", "true", "yes", "on":
 		embedded = true
 	}
 
-	rpcTarget := os.Getenv("WBS_RPC_TARGET")
-	if rpcTarget == "" {
-		rpcTarget = "127.0.0.1:9280"
-	}
 	listenAddr := os.Getenv("WBS_BRIDGE_LISTEN")
 	if listenAddr == "" {
 		listenAddr = "127.0.0.1:9380"

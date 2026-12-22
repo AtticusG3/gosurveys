@@ -42,6 +42,17 @@ function parseCsvLine(line: string): string[] {
   return out;
 }
 
+/**
+ * Pason exports label the column YYYY/MM/DD but can write day-first dates, which JavaScript reads as
+ * month-first. A second part above 12 can only be a day, so that one case stays month-first.
+ */
+function yearFirstDate(date: string): string {
+  const m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(date);
+  if (!m) return date;
+  const [day, month] = Number(m[2]) > 12 ? [m[2], m[1]] : [m[1], m[2]];
+  return `${m[3]}/${month.padStart(2, "0")}/${day.padStart(2, "0")}`;
+}
+
 export interface CsvParsedRow {
   /** 0-based data row index (excludes header) */
   rowIndex: number;
@@ -74,48 +85,10 @@ export function parseCsvToRowsWithRaw(
     return idx.get(trimmed);
   };
 
-  const getCell = (cols: string[], specifier: string): string => {
-    const i = resolveIndex(specifier);
-    if (i === undefined || i < 0 || i >= cols.length) {
-      return "";
-    }
-    return cols[i] ?? "";
-  };
-
   const out: CsvParsedRow[] = [];
   for (let i = 1; i < lines.length; i += 1) {
     const rawLine = lines[i];
-    const cols = parseCsvLine(rawLine);
-    const date = getCell(cols, mapping.date).trim();
-    const time = getCell(cols, mapping.time).trim();
-    out.push({
-      rowIndex: i - 1,
-      rawLine,
-      row: {
-        rowIndex: i - 1,
-        timestamp: `${date} ${time}`.trim(),
-        holeDepthM: parseNumber(getCell(cols, mapping.holeDepthM), sentinels),
-        bitDepthM: parseNumber(getCell(cols, mapping.bitDepthM), sentinels),
-        ropMPerHr: parseNumber(getCell(cols, mapping.ropMPerHr), sentinels),
-        rpm: parseNumber(getCell(cols, mapping.rpm), sentinels),
-        torque: parseNumber(getCell(cols, mapping.torque), sentinels),
-        pumpRate1Lpm: parseNumber(getCell(cols, mapping.pumpRate1Lpm), sentinels),
-        pumpRate2Lpm: parseNumber(getCell(cols, mapping.pumpRate2Lpm), sentinels),
-        pumpRate3Lpm: parseNumber(getCell(cols, mapping.pumpRate3Lpm), sentinels),
-        pumpRateTotalLpm: parseNumber(getCell(cols, mapping.pumpRateTotalLpm), sentinels),
-        gx: parseNumber(getCell(cols, mapping.gx), sentinels),
-        gy: parseNumber(getCell(cols, mapping.gy), sentinels),
-        gz: parseNumber(getCell(cols, mapping.gz), sentinels),
-        bx: parseNumber(getCell(cols, mapping.bx), sentinels),
-        by: parseNumber(getCell(cols, mapping.by), sentinels),
-        bz: parseNumber(getCell(cols, mapping.bz), sentinels),
-        incDeg: parseNumber(getCell(cols, mapping.inclinationDeg), sentinels),
-        aziDeg: parseNumber(getCell(cols, mapping.azimuthDeg), sentinels),
-        toolfaceDeg: parseNumber(getCell(cols, mapping.toolfaceDeg), sentinels),
-        nearBitIncDeg: parseNumber(getCell(cols, mapping.nearBitIncDeg), sentinels),
-        source: "csv"
-      }
-    });
+    out.push(buildCsvRow(i - 1, rawLine, mapping, sentinels, resolveIndex));
   }
   return out;
 }
@@ -148,7 +121,7 @@ function buildCsvRow(
     rawLine,
     row: {
       rowIndex,
-      timestamp: `${date} ${time}`.trim(),
+      timestamp: `${yearFirstDate(date)} ${time}`.trim(),
       holeDepthM: parseNumber(getCell(mapping.holeDepthM), sentinels),
       bitDepthM: parseNumber(getCell(mapping.bitDepthM), sentinels),
       ropMPerHr: parseNumber(getCell(mapping.ropMPerHr), sentinels),

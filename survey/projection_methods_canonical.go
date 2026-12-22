@@ -109,6 +109,9 @@ func (m trendNMethod) Project(ctx ProjectionContext) ProjectionResult {
 	azi := make([]float64, len(chain))
 	for i, s := range chain {
 		md[i], inc[i], azi[i] = s.MD, s.IncDeg, s.AziDeg
+		if i > 0 { // unwrap so a trend can cross north
+			azi[i] = azi[i-1] + RadToDeg(ShortestAngleDiff(DegToRad(azi[i-1]), DegToRad(s.AziDeg)))
+		}
 	}
 	bInc, okInc := LinearSlopeIncOverMd(md, inc)
 	bAzi, okAzi := LinearSlopeIncOverMd(md, azi)
@@ -144,7 +147,7 @@ func (m trendNMethod) Project(ctx ProjectionContext) ProjectionResult {
 		aziProj = wrapAziDeg(aziProj)
 	}
 	incClamped := clampIncDeg(incProj)
-	n, e, tvd := TangentPositionNED(ctx.Base.NorthM, ctx.Base.EastM, ctx.Base.TvdM, incClamped, aziProj, adv)
+	n, e, tvd := arcPositionNED(ctx.Base, incClamped, aziProj, adv)
 
 	density := float64(len(ctx.RecentSurveys)) / math.Max(float64(ctx.Policy.TrendMinRecentSurveys), 1)
 	evidence := math.Min(100, 40+40*math.Min(1, density)+20*math.Min(1, density))
@@ -213,7 +216,7 @@ func (m inc2dMethod) Project(ctx ProjectionContext) ProjectionResult {
 	incProj := (1-w)*ctx.Base.IncDeg + w*incComp
 	incClamped := clampIncDeg(incProj)
 	azi := ctx.Base.AziDeg
-	n, e, tvd := TangentPositionNED(ctx.Base.NorthM, ctx.Base.EastM, ctx.Base.TvdM, incClamped, azi, adv)
+	n, e, tvd := arcPositionNED(ctx.Base, incClamped, azi, adv)
 
 	penalties := []PenaltyEntry{{Code: "P08", Points: 0, Detail: "2D method capped at MEDIUM"}}
 	if adv > ctx.Policy.MaxProjectionAdvanceM {
@@ -274,6 +277,11 @@ func (m slide3dMethod) CanRun(ctx ProjectionContext) ProjectionEligibility {
 	if sc.toolface == nil {
 		reasons = append(reasons, "Missing ToolfaceAvg")
 	}
+	if sc.curvature != nil && sc.toolface != nil {
+		if _, ok := doglegRateFromBuildRate(*sc.curvature, *sc.toolface); !ok {
+			reasons = append(reasons, "Inclination response does not show the slide's curvature at this toolface")
+		}
+	}
 	return ProjectionEligibility{OK: len(reasons) == 0, Reasons: reasons, Warnings: warnings}
 }
 
@@ -312,7 +320,8 @@ func (m slide3dMethod) Project(ctx ProjectionContext) ProjectionResult {
 		penalties = append(penalties, PenaltyEntry{Code: "P05", Points: 12, Detail: "Post-slide continuation using last completed interval only"})
 	}
 
-	k := CurvatureDegPer30mToRadPerM(*sc.curvature)
+	dogleg, _ := doglegRateFromBuildRate(*sc.curvature, *sc.toolface) // checked by CanRun
+	k := CurvatureDegPer30mToRadPerM(dogleg)
 	tfRad := DegToRad(*sc.toolface)
 	integ := IntegrateConstantCurvatureNED(
 		ctx.Base.NorthM, ctx.Base.EastM, ctx.Base.TvdM,
@@ -367,6 +376,27 @@ func (m slide3dMethod) Project(ctx ProjectionContext) ProjectionResult {
 		InputUsage:  usage,
 		Diagnostics: diag,
 	}
+}
+
+// minBuildFraction is the least share of curvature that must show up as build or drop. Nearer to a
+// pure turn (within 30 deg of 90 or 270), dividing by it would mostly amplify sensor noise.
+const minBuildFraction = 0.5
+
+// doglegRateFromBuildRate recovers total curvature from its build/drop component (CurvatureObserved):
+// build = dogleg * cos(toolface). ok is false when the turn hides it or inclination moved against the toolface.
+func doglegRateFromBuildRate(buildRate, toolfaceDeg float64) (dogleg float64, ok bool) {
+	c := math.Cos(DegToRad(toolfaceDeg))
+	if math.Abs(c) < minBuildFraction-1e-9 {
+		return 0, false
+	}
+	dogleg = buildRate / c
+	return dogleg, dogleg >= 0
+}
+
+// arcPositionNED advances from base along the minimum-curvature arc that ends at the given direction.
+func arcPositionNED(base SurveyStationPose, incDeg, aziDeg, advanceM float64) (north, east, tvd float64) {
+	mc := MinimumCurvature(0, DegToRad(base.IncDeg), DegToRad(base.AziDeg), advanceM, DegToRad(incDeg), DegToRad(aziDeg))
+	return base.NorthM + mc.DNS, base.EastM + mc.DEW, base.TvdM + mc.DTVD
 }
 
 func canRunAdvance(ctx ProjectionContext) ProjectionEligibility {

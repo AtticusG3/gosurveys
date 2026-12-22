@@ -1977,8 +1977,15 @@ RPC / Go survey package (survey/*.go, rpcsrv):
 
   Multi-method project-ahead (authoritative for live bit projection):
   survey.RunProjectionEngine(ProjectionContext) evaluates in parallel:
-    tangent | trend_n | inc_near_bit_comp_2d | slide_3d | pdp_dead_reckon
-  with confidence scoring and hybrid selection (primary + alternates).
+    tangent | trend_n | inc_near_bit_comp_2d | slide_3d
+  The primary is the first eligible method in selectionOrder
+  (inc_near_bit_comp_2d, then tangent). A method joins that list only by
+  beating a straight hold in the backtest (survey/backtest_test.go).
+  Confidence scores are reported but do not choose the primary.
+  slide_3d converts CurvatureObserved (a build/drop rate, sec 5.10) to total
+  curvature with 1/cos(ToolfaceAvg), and is ineligible within 30 deg of a
+  pure turn, where inclination does not show the curvature.
+  The motor-bend compensation of sec 5.4 applies while sliding only.
   DeriveRealtimeSignals lives in survey/derive_realtime.go.
   Exposed via rpcsrv ProjectAhead / ProjectAheadBatch and bridge
   POST /api/project-ahead and /api/project-ahead-batch.
@@ -1988,9 +1995,7 @@ Pure frame math (survey/projection_frame.go):
   dead reckoning and orthogonality checks (risk-controls spec).
 
 deriveRealtimeSignals implementation (apps/wellbore-survey-tauri):
-  Prefer the Go implementation above for runtime. The TypeScript modules
-  under apps/wellbore-survey-tauri/src/compute/deriveRealtimeSignals.ts
-  and projectionEngine.ts remain as golden / comparison fixtures until removed.
+  Removed. The Go implementation above is the only one.
 
 7.2 Conventions locked to minimum-curvature package
 -----------------------------------------------------

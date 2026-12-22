@@ -94,50 +94,50 @@ type MWDReply struct {
 }
 
 type SucopGateSettings struct {
-	Mode string
+	Mode string `json:"mode"`
 
-	EnableObservability  float64
-	DisableObservability float64
+	EnableObservability  float64 `json:"enableObservability"`
+	DisableObservability float64 `json:"disableObservability"`
 
-	UseMinPredictedAxialField bool
-	MinPredictedAxialField    float64
+	UseMinPredictedAxialField bool    `json:"useMinPredictedAxialField"`
+	MinPredictedAxialField    float64 `json:"minPredictedAxialField"`
 
-	UseMaxTotalFieldError bool
-	MaxTotalFieldError    float64
+	UseMaxTotalFieldError bool    `json:"useMaxTotalFieldError"`
+	MaxTotalFieldError    float64 `json:"maxTotalFieldError"`
 
-	UseMaxAxialFieldError bool
-	MaxAxialFieldError    float64
+	UseMaxAxialFieldError bool    `json:"useMaxAxialFieldError"`
+	MaxAxialFieldError    float64 `json:"maxAxialFieldError"`
 
-	HasPreviousState bool
-	PreviousState    string
+	HasPreviousState bool   `json:"hasPreviousState"`
+	PreviousState    string `json:"previousState"`
 }
 
 type SucopGateVector struct {
-	North float64
-	East  float64
-	Down  float64
+	North float64 `json:"north"`
+	East  float64 `json:"east"`
+	Down  float64 `json:"down"`
 }
 
 type SucopGateDiagnostics struct {
-	Mode           string
-	AllowSucop     bool
-	NextState      string
-	Observability  float64
-	PredictedAxial float64
+	Mode           string  `json:"mode"`
+	AllowSucop     bool    `json:"allowSucop"`
+	NextState      string  `json:"nextState"`
+	Observability  float64 `json:"observability"`
+	PredictedAxial float64 `json:"predictedAxial"`
 
-	HasTotalFieldError bool
-	TotalFieldError    float64
+	HasTotalFieldError bool    `json:"hasTotalFieldError"`
+	TotalFieldError    float64 `json:"totalFieldError"`
 
-	HasAxialFieldError bool
-	AxialFieldError    float64
+	HasAxialFieldError bool    `json:"hasAxialFieldError"`
+	AxialFieldError    float64 `json:"axialFieldError"`
 
-	Reasons []string
+	Reasons []string `json:"reasons"`
 
-	DotProduct float64
-	ToolAxis   SucopGateVector
-	FieldUnit  SucopGateVector
+	DotProduct float64         `json:"dotProduct"`
+	ToolAxis   SucopGateVector `json:"toolAxis"`
+	FieldUnit  SucopGateVector `json:"fieldUnit"`
 
-	DisagreesLegacy bool
+	DisagreesLegacy bool `json:"disagreesLegacy"`
 }
 
 func parseGateMode(v string) survey.SucopGateMode {
@@ -364,9 +364,9 @@ func (s *Service) AggregateRotateTrend(args *AggregateRotateTrendArgs, reply *Ag
 
 // NormalizeBatchArgs is the causal cleaning batch (ingest package).
 type NormalizeBatchArgs struct {
-	Frames     []ingest.Frame      `json:"frames"`
-	Config     ingest.Config       `json:"config"`
-	Checkpoint *ingest.Checkpoint  `json:"checkpoint,omitempty"`
+	Frames     []ingest.Frame     `json:"frames"`
+	Config     ingest.Config      `json:"config"`
+	Checkpoint *ingest.Checkpoint `json:"checkpoint,omitempty"`
 }
 
 // NormalizeBatchReply returns cleaned frames, rejects, and next checkpoint.

@@ -14,7 +14,7 @@ Central index: [Documentation hub](docs/README.md).
 
 ## Quick start (desktop app)
 
-The runnable application lives under `apps/wellbore-survey-tauri`. For prerequisites, running the RPC server, HTTP bridge, and Tauri app (or using the PowerShell service manager), see:
+The runnable application lives under `apps/wellbore-survey-tauri`. For prerequisites, running the HTTP bridge and Tauri app (or using the PowerShell service manager), see:
 
 - [GoSurveys app README](apps/wellbore-survey-tauri/README.md)
 
@@ -34,7 +34,7 @@ The desktop app currently includes:
 - `survey/` — Core survey math (Go).
 - `rpcsrv/` — `WellboreSurvey` net/rpc service wrapping `survey`.
 - `cmd/wellbore-survey-rpc/` — TCP listener for net/rpc clients.
-- `apps/wellbore-survey-tauri/` — Tauri UI, React frontend, optional Go HTTP bridge to RPC.
+- `apps/wellbore-survey-tauri/` — Tauri UI, React frontend, Go HTTP bridge.
 
 Module path: `github.com/kevynwatkins/gosurveys` (see `go.mod`).
 

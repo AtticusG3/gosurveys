@@ -163,10 +163,6 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
               </select>
             </label>
             <label>
-              RPC Target
-              <input value={value.rpcTarget} onChange={(e) => set("rpcTarget", e.target.value)} />
-            </label>
-            <label>
               Bridge URL
               <input value={value.bridgeUrl} onChange={(e) => set("bridgeUrl", e.target.value)} />
             </label>
@@ -201,8 +197,9 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
           </div>
           <h4>Bit projection</h4>
           <p className="mapping-help">
-            Short-horizon projection from the last accepted survey (tangent, trend, 2D near-bit blend, 3D slide). See
-            canonical_trajectory_projection_definitions.txt in the repo root.
+            Projects from the last accepted survey: the near-bit inclination blend when near-bit data is present,
+            otherwise a straight hold. The trend and slide settings below only affect comparison methods, which are
+            not used live until they beat a straight hold in the backtest.
           </p>
           <div className="settings-grid">
             <label>
@@ -263,14 +260,6 @@ export function SettingsPanel({ value, onChange }: Props): JSX.Element {
                 type="number"
                 value={value.projection?.staleSignalThresholdMs ?? defaultProjectionPolicy.staleSignalThresholdMs}
                 onChange={(e) => setProjection({ staleSignalThresholdMs: Number(e.target.value) })}
-              />
-            </label>
-            <label>
-              Realtime window max rows
-              <input
-                type="number"
-                value={value.projection?.maxRealtimeWindowRows ?? defaultProjectionPolicy.maxRealtimeWindowRows}
-                onChange={(e) => setProjection({ maxRealtimeWindowRows: Math.max(10, Math.floor(Number(e.target.value))) })}
               />
             </label>
           </div>

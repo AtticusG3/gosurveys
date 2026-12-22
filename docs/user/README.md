@@ -14,11 +14,11 @@ Angles in the UI are shown in **degrees**; the engine uses radians internally.
 
 ## Getting the app running
 
-Install prerequisites and start the RPC service, HTTP bridge, and app as described in:
+Install prerequisites and start the HTTP bridge and app as described in:
 
 - [GoSurveys app README](../../apps/wellbore-survey-tauri/README.md)
 
-You can start everything at once with `manage-services.ps1` from the repository root (Windows), or run each component manually. If the bridge or RPC server is not running, survey computation will fail; see [Integration: troubleshooting](../integration/README.md#troubleshooting) for what each piece does.
+You can start everything at once with `manage-services.ps1` from the repository root (Windows), or run each component manually. If the bridge is not running, survey computation will fail; see [Integration: troubleshooting](../integration/README.md#troubleshooting) for what each piece does.
 
 ## Main workflows
 

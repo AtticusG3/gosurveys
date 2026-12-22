@@ -30,7 +30,7 @@ func AssembleConfidenceScore(
 	return total, penalties
 }
 
-// CapConfidenceAtMedium forces HIGH down to MEDIUM (tangent / 2d / pdp policy).
+// CapConfidenceAtMedium forces HIGH down to MEDIUM (tangent / 2d policy).
 func CapConfidenceAtMedium(total float64, class string) (float64, string) {
 	if class == ConfidenceHIGH {
 		return math.Min(total, 79), ConfidenceMEDIUM

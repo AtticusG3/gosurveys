@@ -12,9 +12,9 @@ This guide is for **contributors**: repository layout, how pieces connect, build
 | `rpcsrv/` | `WellboreSurvey` net/rpc façade: wraps `survey` and `ingest` types and methods. |
 | `cmd/wellbore-survey-rpc/` | Binary: TCP listener, `rpc.RegisterName("WellboreSurvey", ...)`, `rpc.ServeConn`. |
 | `apps/wellbore-survey-tauri/` | Tauri 2 + Vite + React 18 + TypeScript. |
-| `apps/wellbore-survey-tauri/bridge-go/` | Small Go HTTP server translating JSON to RPC (used by the web UI). |
+| `apps/wellbore-survey-tauri/bridge-go/` | Small Go HTTP server that does the maths for the web UI (in-process, or via RPC if `WBS_RPC_TARGET` is set). |
 | `apps/wellbore-survey-tauri/src-tauri/` | Rust: file read, WITS TCP client, commands, events. |
-| `manage-services.ps1` | Windows helper to start/stop RPC, bridge, and Tauri dev. |
+| `manage-services.ps1` | Windows helper to start/stop the bridge and Tauri dev. |
 
 Protocol references at repo root ([WITS_PROTOCOL.md](../../WITS_PROTOCOL.md), [TCP_CLIENT.md](../../TCP_CLIENT.md), [TCP_SERVER.md](../../TCP_SERVER.md)) describe wire format; the **Tauri WITS client** is Rust, not Python, but frames must still match.
 
@@ -25,12 +25,6 @@ Protocol references at repo root ([WITS_PROTOCOL.md](../../WITS_PROTOCOL.md), [T
 - **Rust** toolchain (for Tauri)
 
 ## Build and run (short)
-
-From repository root — RPC server:
-
-```text
-go run ./cmd/wellbore-survey-rpc -listen 127.0.0.1:9280
-```
 
 Bridge (from `apps/wellbore-survey-tauri/bridge-go`):
 
@@ -79,7 +73,7 @@ Running **`vite` alone** (no Tauri) gives browser mode: CSV via file input works
 npm test
 ```
 
-Covers CSV, WITS parsing, rules, units, etc. (see `src/__tests__/`).
+Covers CSV, WITS parsing, the pipeline, units, etc. (see `src/__tests__/`). `ingest.test.ts` builds and runs the real bridge, so Go must be on `PATH`.
 
 Recent tests include sidetrack lineage, rig-state/activity gates, and WITS merge behavior.
 
@@ -88,6 +82,16 @@ Recent tests include sidetrack lineage, rig-state/activity gates, and WITS merge
 ```text
 go test ./...
 ```
+
+### Projection backtest
+
+`TestBacktestEngineBeatsHoldingStraight` (`survey/backtest_test.go`) replays real Pason logs, projects ahead from each survey, and scores the result against the next survey. It fails if the engine's pick is less accurate than holding the last survey's direction.
+
+```text
+go test ./survey -run Backtest -v
+```
+
+It uses the logs in a sibling `projections-learning` checkout, or the CSV paths in `GOSURVEYS_BACKTEST_LOGS`. Without either it is skipped, and projection accuracy has not been checked. Only methods that pass on real logs belong in `selectionOrder` (`survey/projection_method.go`).
 
 ## Performance benchmarks
 
@@ -100,7 +104,7 @@ bash scripts/bench-performance.sh
 That script runs:
 
 - **Go** — `survey` (minimum curvature, plan miss, chain, dead reckoning), `rpcsrv` (MWD + chain + net/rpc round-trip), and the **HTTP bridge** (`apps/wellbore-survey-tauri/bridge-go`) with embedded math (JSON encode/decode included).
-- **TypeScript** — `npm run bench` in `apps/wellbore-survey-tauri` (Vitest `bench`): pipeline end-to-end with mocked bridge, CSV parse, survey skip rules, WITS merge, DataGrid filter/sort.
+- **TypeScript** — `npm run bench` in `apps/wellbore-survey-tauri` (Vitest `bench`): pipeline end-to-end with mocked bridge, CSV parse, WITS merge, DataGrid filter/sort.
 - **Rust** — standalone crate `bench/rust-wits-line` (same parse logic as `src-tauri/src/wits/line.rs`); use when the workspace Cargo is new enough to build Tauri.
 
 Individual commands:

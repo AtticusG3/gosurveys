@@ -1,4 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -26,11 +28,14 @@ async function waitForHealth(timeoutMs = 30000): Promise<boolean> {
 
 describe("unified ingest (Go normalize)", () => {
   let bridgeProc: ChildProcess | null = null;
-  let bridgeReady = false;
+  let binDir = "";
 
   beforeAll(async () => {
-    bridgeProc = spawn("go", ["run", "./cmd/bridge"], {
-      cwd: bridgeDir,
+    // Built, not `go run`: killing `go run` on Windows leaves its child holding the port for the next run.
+    binDir = mkdtempSync(path.join(tmpdir(), "bridge-test-"));
+    const exe = path.join(binDir, "bridge.exe");
+    execFileSync("go", ["build", "-o", exe, "./cmd/bridge"], { cwd: bridgeDir });
+    bridgeProc = spawn(exe, [], {
       env: {
         ...process.env,
         WBS_EMBEDDED: "1",
@@ -38,13 +43,16 @@ describe("unified ingest (Go normalize)", () => {
       },
       stdio: "ignore"
     });
-    bridgeReady = await waitForHealth();
-  }, 60000);
+    expect(await waitForHealth(), "bridge did not start on :9387").toBe(true);
+  }, 120000);
 
-  afterAll(() => {
-    if (bridgeProc && !bridgeProc.killed) {
+  afterAll(async () => {
+    if (bridgeProc && bridgeProc.exitCode === null) {
+      const exited = new Promise((resolve) => bridgeProc?.once("exit", resolve));
       bridgeProc.kill();
+      await exited;
     }
+    if (binDir) rmSync(binDir, { recursive: true, force: true, maxRetries: 5 });
   });
 
   beforeEach(() => {
@@ -52,10 +60,6 @@ describe("unified ingest (Go normalize)", () => {
   });
 
   it("persists CSV via Go normalize and keeps near-bit when present", async () => {
-    if (!bridgeReady) {
-      console.warn("skipping: bridge not ready on :9387");
-      return;
-    }
     const settings = { ...defaultSettings, bridgeUrl };
     const csv = [
       "YYYY/MM/DD,HH:MM:SS,Hole Depth (meters),Bit Depth (meters),Gx (N/A),Gy (N/A),Gz (N/A),Bx (N/A),By (N/A),Bz (N/A),Rotary RPM (RPM),Rate Of Penetration (m_per_hr),Inclination (degrees),Azimuth (degrees),Tool Face (degrees),NEAR BIT INC (Degrees)",
@@ -72,5 +76,23 @@ describe("unified ingest (Go normalize)", () => {
     expect(result.rows[1].nearBitIncDeg).toBeNull();
     // Ops LKG: RPM present on both after cleaning
     expect(result.rows[1].rpm).toBe(120);
+  });
+
+  it("projects from a survey using the live engine", async () => {
+    const settings = { ...defaultSettings, bridgeUrl, enableRawSensorSurveys: false };
+    const row = (s: number, depth: number, nearBit: string): string =>
+      `15/03/2025,01:00:0${s},${depth},${depth},120,12,45,90,30,${nearBit}`;
+    const csv = [
+      "YYYY/MM/DD,HH:MM:SS,Hole Depth (meters),Bit Depth (meters),Rotary RPM (RPM),Rate Of Penetration (m_per_hr),Inclination (degrees),Azimuth (degrees),Tool Face (degrees),NEAR BIT INC (Degrees)",
+      row(0, 100, ""), row(1, 110, "47"), row(2, 110.5, "")
+    ].join("\n");
+    const ingest = await ingestCsvFile(settings, csv, "projection.csv");
+    const { rows, errors } = await runDownstreamFromStore(settings, ingest.sessionId);
+    expect(errors).toEqual([]);
+    expect(rows[0].surveyAccepted).toBe(true);
+    expect(rows.slice(1).map((r) => r.projectionMethodId)).toEqual(["inc_near_bit_comp_2d", "tangent"]);
+    expect(rows[1].incComputedDeg).toBeCloseTo(46.3); // 65% of the way from 45 to 47
+    expect(rows[1].tvd! - rows[0].tvd!).toBeCloseTo(10 * Math.cos((45.65 * Math.PI) / 180), 2);
+    expect(rows[2].incComputedDeg).toBeCloseTo(45);
   });
 });
