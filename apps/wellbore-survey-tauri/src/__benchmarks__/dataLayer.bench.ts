@@ -1,9 +1,8 @@
 import { bench } from "vitest";
 import { parseCsvToRows } from "../data/csv";
-import { shouldSkipSurvey } from "../data/rules";
 import { WitsFrameMergeCache, DEFAULT_WITS_MERGE_POLICY } from "../data/witsMerge";
 import { defaultSettings } from "../settings/defaults";
-import type { RawRow, WitsRecord } from "../data/types";
+import type { WitsRecord } from "../data/types";
 
 const mapping = defaultSettings.csvMapping;
 const sentinels = defaultSettings.csvSentinels;
@@ -27,43 +26,6 @@ bench(
     parseCsvToRows(csv10k, mapping, sentinels);
   },
   { time: 2000 }
-);
-
-const surveyRows: RawRow[] = Array.from({ length: 5000 }, (_, i) => ({
-  rowIndex: i,
-  timestamp: "t",
-  holeDepthM: 100,
-  bitDepthM: 100,
-  ropMPerHr: null,
-  rpm: null,
-  torque: null,
-  pumpRate1Lpm: null,
-  pumpRate2Lpm: null,
-  pumpRate3Lpm: null,
-  pumpRateTotalLpm: null,
-  gx: 0.1 + i * 1e-9,
-  gy: 0.2,
-  gz: 0.95,
-  bx: 0.2,
-  by: 0.1,
-  bz: 0.4,
-  incDeg: 10,
-  aziDeg: 20,
-  toolfaceDeg: null,
-  nearBitIncDeg: null,
-  source: "csv" as const
-}));
-
-bench(
-  "rules_shouldSkipSurvey_scan_5000",
-  () => {
-    let prev: RawRow | null = null;
-    for (const r of surveyRows) {
-      shouldSkipSurvey(r, prev);
-      prev = r;
-    }
-  },
-  { time: 1500 }
 );
 
 const witsPolicy = DEFAULT_WITS_MERGE_POLICY;

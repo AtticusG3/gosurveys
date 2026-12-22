@@ -14,7 +14,6 @@ export const defaultDerivationPolicy = {
 export const defaultProjectionPolicy: ProjectionPolicySettings = {
   maxAdvanceM: 200,
   staleSignalThresholdMs: 300_000,
-  maxRealtimeWindowRows: 400,
   trendMinRecentSurveys: 3,
   trendMaxAziSpanDeg: 45,
   inc2dBlendWeight: 0.65,
@@ -29,7 +28,6 @@ const defaultBhaId = "bha-default-1";
 
 export const defaultSettings: AppSettings = {
   mode: "csv_replay",
-  rpcTarget: "127.0.0.1:9280",
   bridgeUrl: "http://127.0.0.1:9380",
   bitLeadM: 0,
   vsaDeg: 0,
@@ -151,8 +149,8 @@ export const defaultSettings: AppSettings = {
     { internalField: "rpm", recordId: "0119" },
     { internalField: "ropMPerHr", recordId: "0126" },
     { internalField: "inclinationDeg", recordId: "1210" },
-    { internalField: "azimuthDeg", recordId: "1211" },
-    { internalField: "toolfaceDeg", recordId: "1212" },
+    { internalField: "azimuthDeg", recordId: "" },
+    { internalField: "toolfaceDeg", recordId: "" },
     { internalField: "nearBitIncDeg", recordId: "1214" }
   ],
   witsMerge: {

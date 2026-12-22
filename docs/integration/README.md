@@ -5,18 +5,18 @@ This guide is for **wiring gosurveys to other systems**: network ports, environm
 ## Architecture (data plane)
 
 ```text
-[ Tauri app (React) ] --HTTP JSON--> [ bridge-go ] --net/rpc gob--> [ wellbore-survey-rpc ] --calls--> [ rpcsrv / survey ]
+[ Tauri app (React) ] --HTTP JSON--> [ bridge-go ] --calls--> [ rpcsrv / survey ]
 ```
 
-- **wellbore-survey-rpc** (`cmd/wellbore-survey-rpc`): listens on TCP, serves `net/rpc` with gob encoding, registered name `WellboreSurvey`.
-- **bridge-go** (`apps/wellbore-survey-tauri/bridge-go/cmd/bridge`): HTTP server with JSON bodies; forwards to the RPC server. The React client uses this for MWD and chain calls.
+- **wellbore-survey-rpc** (`cmd/wellbore-survey-rpc`): optional, for Go clients of your own; the app does not need it. Listens on TCP, serves `net/rpc` with gob encoding, registered name `WellboreSurvey`.
+- **bridge-go** (`apps/wellbore-survey-tauri/bridge-go/cmd/bridge`): HTTP server with JSON bodies; does the maths in-process unless `WBS_RPC_TARGET` is set. The React client uses this for MWD and chain calls.
 - **WITS TCP client** (inside the Tauri Rust host): connects **outbound** to a host/port you configure; parses ASCII frames and emits events to the UI. It does not implement the Python “TCP server” adapter described in [TCP_SERVER.md](../../TCP_SERVER.md); those docs remain useful for **wire format** and behavior of compatible gateways.
 
 Default addresses (override with env vars below):
 
 | Service | Default bind | Purpose |
 |---------|----------------|--------|
-| RPC | `127.0.0.1:9280` | `WellboreSurvey` net/rpc |
+| RPC (optional) | `127.0.0.1:9280` | `WellboreSurvey` net/rpc |
 | HTTP bridge | `127.0.0.1:9380` | JSON API for the UI |
 | Tauri dev (Vite) | `http://localhost:1420` | Frontend in dev |
 
@@ -24,7 +24,8 @@ Default addresses (override with env vars below):
 
 | Variable | Default | Meaning |
 |----------|---------|--------|
-| `WBS_RPC_TARGET` | `127.0.0.1:9280` | TCP address of `wellbore-survey-rpc` |
+| `WBS_RPC_TARGET` | unset | If set, forward the maths to `wellbore-survey-rpc` at this TCP address |
+| `WBS_EMBEDDED` | unset | `1` ignores `WBS_RPC_TARGET` (set by the packaged app) |
 | `WBS_BRIDGE_LISTEN` | `127.0.0.1:9380` | HTTP listen address for the bridge |
 
 ## HTTP bridge API
@@ -33,7 +34,7 @@ Base URL in development is typically `http://127.0.0.1:9380`. CORS is open (`*`)
 
 ### `GET /health`
 
-Returns JSON including `ok`, `rpcTarget`, and UTC `time`. Use for readiness checks.
+Returns JSON including `ok`, UTC `time`, and either `mode: "embedded"` or `rpcTarget`. Use for readiness checks.
 
 ### `POST /api/mwd-station`
 
@@ -43,7 +44,7 @@ Single-station MWD solve. Request JSON (fields mirror `rpcsrv.MWDArgs`):
 - `btotal`, `dipAngle`, `decl`, `gridconv`, `lat`, `lon` — doubles; angles are **radians** in the API
 - `applyAxial` — boolean
 
-Response JSON includes `toolface`, `inc`, `aziRaw`, `aziCorrected`, `bzCorr` (radians), plus gate telemetry fields used by the UI (`gate`, `bzCorrApplied`).
+Response JSON includes `toolface`, `inc`, `aziRaw`, `aziCorrected`, `bzCorr` (radians), plus gate telemetry fields used by the UI (`gate`, `bzCorrApplied`). `gate` fields are camelCase (`allowSucop`, `nextState`, ...) and its limits and errors use the same field unit as `btotal`.
 
 Errors: `400` bad JSON, `405` wrong method, `502` if RPC unreachable or call fails.
 
@@ -89,11 +90,11 @@ Before processing, the frontend merges frames into row groups using configurable
 
 ## Orchestration (Windows)
 
-[manage-services.ps1](../../manage-services.ps1) starts RPC, bridge, and `npm run tauri dev` in order. Logs: `.service-logs/`; PIDs: `.service-pids.json`. Full command list: [GoSurveys app README](../../apps/wellbore-survey-tauri/README.md).
+[manage-services.ps1](../../manage-services.ps1) starts the bridge and `npm run tauri dev` in order. Logs: `.service-logs/`; PIDs: `.service-pids.json`. Full command list: [GoSurveys app README](../../apps/wellbore-survey-tauri/README.md).
 
 ## Troubleshooting
 
-- **`502` from bridge / “bridge_unreachable” in UI**: RPC server not listening on `WBS_RPC_TARGET`, or firewall blocking localhost.
+- **`502` from bridge / “bridge_unreachable” in UI**: the bridge is not running, `WBS_RPC_TARGET` points at an RPC server that is not listening, or a firewall is blocking localhost.
 - **No WITS data**: confirm remote server sends CRLF frames per [WITS_PROTOCOL.md](../../WITS_PROTOCOL.md); verify host/port; WITS only works in the **native** app, not plain browser-only dev without Tauri.
 - **Angles wrong**: API and RPC use **radians**; the React layer converts degrees for display. Double-check unit mix-ups when integrating.
 

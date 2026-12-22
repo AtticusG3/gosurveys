@@ -16,3 +16,9 @@ export function degToRad(v: number): number {
 export function radToDeg(v: number): number {
   return v * RAD_TO_DEG;
 }
+
+/** Horizontal displacement along the vertical-section azimuth. */
+export function vsecIncrementM(dNs: number, dEw: number, vsaDeg: number): number {
+  const vsa = degToRad(vsaDeg);
+  return dNs * Math.cos(vsa) + dEw * Math.sin(vsa);
+}

@@ -38,6 +38,18 @@ export function mapWitsFrameToRow(
     return v;
   };
 
+  // A record also mapped to another field is that field's value (older defaults gave Bx's record to azimuth
+  // and By's to toolface), so it is not attitude.
+  const attitude = (...names: string[]): number | null => {
+    for (const name of names) {
+      const id = mappings.find((m) => m.internalField === name)?.recordId;
+      if (id && !mappings.some((m) => m.recordId === id && !names.includes(m.internalField))) {
+        return num(name);
+      }
+    }
+    return null;
+  };
+
   return {
     rowIndex,
     timestamp: new Date().toISOString(),
@@ -56,9 +68,9 @@ export function mapWitsFrameToRow(
     bx: num("bx"),
     by: num("by"),
     bz: num("bz"),
-    incDeg: num("incDeg"),
-    aziDeg: num("aziDeg"),
-    toolfaceDeg: num("toolfaceDeg"),
+    incDeg: attitude("inclinationDeg", "incDeg"),
+    aziDeg: attitude("azimuthDeg", "aziDeg"),
+    toolfaceDeg: attitude("toolfaceDeg"),
     nearBitIncDeg: num("nearBitIncDeg"),
     source: "wits"
   };

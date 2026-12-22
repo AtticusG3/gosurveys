@@ -8,7 +8,6 @@ const (
 	MethodTrendN           = "trend_n"
 	MethodIncNearBitComp2D = "inc_near_bit_comp_2d"
 	MethodSlide3D          = "slide_3d"
-	MethodPDPDeadReckon    = "pdp_dead_reckon"
 )
 
 // Confidence classes from formal projection contracts.
@@ -202,19 +201,6 @@ func DefaultDerivationPolicy() DerivationPolicyRuntime {
 	}
 }
 
-// PDPExtras supplies optional inputs for the pdp_dead_reckon method.
-type PDPExtras struct {
-	SlideTrend           *SegmentTrend   `json:"slideTrend,omitempty"`
-	RotateTrend          *SegmentTrend   `json:"rotateTrend,omitempty"`
-	DLSDegPerCL          float64         `json:"dlsDegPerCL"`
-	Mode                 SlideRotateMode `json:"mode"`
-	NearBitIncRad        float64         `json:"nearBitIncRad"`
-	NearBitToolfaceHSRad float64         `json:"nearBitToolfaceHSRad"`
-	RPM                  float64         `json:"rpm"`
-	ROPMPerHr            float64         `json:"ropMPerHr"`
-	UseMetricMD          bool            `json:"useMetricMD"`
-}
-
 // ProjectionContext is the frozen engine input.
 type ProjectionContext struct {
 	Base             SurveyStationPose        `json:"base"`
@@ -225,7 +211,6 @@ type ProjectionContext struct {
 	Derivation       DerivationPolicyRuntime  `json:"derivation"`
 	EvaluationTimeMs int64                    `json:"evaluationTimeMs"`
 	VSADeg           float64                  `json:"vsaDeg"`
-	PDP              PDPExtras                `json:"pdp"`
 }
 
 // ProjectionEligibility is canRun output.

@@ -106,20 +106,12 @@ const PROJECTION_COLUMNS: GridColumn[] = [
   { key: "projectionConfidenceClass", label: "Conf class" },
   { key: "projectionConfidenceScore", label: "Conf score" },
   { key: "projectionSelectionReason", label: "Selection" },
-  { key: "projFrameUsed", label: "Frame Used" },
-  { key: "projToolfaceUsedDeg", label: "TF Used (deg)" },
-  { key: "projDlsDegPer30m", label: "Proj DLS (deg/30m)" },
-  { key: "projIncOffsetDeg", label: "Inc Offset (deg)" },
   { key: "incComputedDeg", label: "Inc (deg)" },
   { key: "aziComputedDeg", label: "Azi (deg)" },
   { key: "tvd", label: "TVD (m)" },
   { key: "ns", label: "NS (m)" },
   { key: "ew", label: "EW (m)" },
   { key: "vsec", label: "VSEC (m)" },
-  { key: "deltaTvdWellboreM", label: "dTVD vs WB (m)" },
-  { key: "deltaNsWellboreM", label: "dNS vs WB (m)" },
-  { key: "deltaEwWellboreM", label: "dEW vs WB (m)" },
-  { key: "deltaVsecWellboreM", label: "dVSEC vs WB (m)" },
   { key: "ropMPerHr", label: "ROP (m/hr)" },
   { key: "rpm", label: "RPM" },
   { key: "rigState", label: "Rig State" },
@@ -220,9 +212,10 @@ export default function App(): JSX.Element {
 
   useEffect(() => {
     if (!import.meta.env.DEV && isNativeTauri) {
-      Command.sidecar("bridge", [], { env: { WBS_EMBEDDED: "1" } })
+      // Must match bundle.externalBin in tauri.conf.json exactly, or the shell plugin refuses it.
+      Command.sidecar("../bin/bridge", [], { env: { WBS_EMBEDDED: "1" } })
         .spawn()
-        .catch((err) => console.warn("Could not spawn bridge sidecar:", err));
+        .catch((err) => setErrors((old) => [...old, `bridge_start_failed ${String(err)}`].slice(-100)));
     }
   }, [isNativeTauri]);
 

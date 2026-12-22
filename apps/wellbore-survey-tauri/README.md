@@ -18,11 +18,10 @@ The app uses:
 
 - Tauri (Rust backend) for file I/O and WITS TCP client
 - React + TypeScript frontend for settings, grid, replay, and plots
-- A local Go HTTP bridge that forwards to `WellboreSurvey` net/rpc gob methods
+- A local Go HTTP bridge that does the survey and projection maths
 
 ## Assumptions and Limits
 
-- RPC methods: `MWDStation` and `RecalcChain`.
 - WITS subset: ASCII line frames with `&&` start, `!!` end, CRLF line ending.
 - WITS frames are merged into row groups using ordered field rules (`Settings -> WITS Merge Policy`) before pipeline processing.
 - Rule gate:
@@ -31,23 +30,17 @@ The app uses:
   - Duplicate/near-repeat surveys are skipped using MD and direction thresholds.
   - Backward/equal-MD probes can be promoted to a new sidetrack when divergence and start gates pass.
   - Skipped rows remain in timeline/grid and may still participate in replay projection display.
-- Angles shown in UI are degrees and converted to radians for RPC.
+- Angles shown in UI are degrees and converted to radians for the bridge.
+- CSV dates may be year-first or day-first (`28/02/2026`); an ambiguous date such as `1/03/2026` is read as 1 March.
+- WITS azimuth and toolface have no default record ID. Map them in Settings; a record already used by another field is ignored.
 - CSV field mapping accepts either header names or manual column indices using `#<index>` (0-based).
-- WITS and RPC are expected on local/dev networks.
+- WITS is expected on local/dev networks.
 
 ## Prerequisites
 
 - Node 20+
 - Rust toolchain
 - Go 1.22+
-
-## Run the gorpc server
-
-From repository root:
-
-```powershell
-go run ./cmd/wellbore-survey-rpc -listen 127.0.0.1:9280
-```
 
 ## Run the bridge
 
@@ -59,7 +52,7 @@ go run ./cmd/bridge
 
 Optional env vars:
 
-- `WBS_RPC_TARGET` (default `127.0.0.1:9280`)
+- `WBS_RPC_TARGET` (unset by default; set it to send the maths to a separate `wellbore-survey-rpc` server)
 - `WBS_BRIDGE_LISTEN` (default `127.0.0.1:9380`)
 
 ## Run the Tauri app
@@ -81,14 +74,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-services.ps1 start
 
 This starts all required services in order:
 
-1. RPC server on `127.0.0.1:9280`
-2. Bridge on `127.0.0.1:9380`
-3. Tauri dev app on `http://localhost:1420`
+1. Bridge on `127.0.0.1:9380`
+2. Tauri dev app on `http://localhost:1420`
 
 Other useful commands:
 
 ```powershell
-# Stop in reverse order: tauri -> bridge -> rpc
+# Stop in reverse order: tauri -> bridge
 powershell -NoProfile -ExecutionPolicy Bypass -File .\manage-services.ps1 stop
 
 # Force-stop lingering processes by saved PID and by port owner
@@ -114,7 +106,7 @@ From `apps/wellbore-survey-tauri`:
 npm test
 ```
 
-Tests cover CSV parsing/sentinel handling, WITS parsing, rules, and unit conversion.
+Go must be on `PATH`: the ingest tests build and run the real bridge.
 
 ## Production build (standalone)
 
@@ -130,4 +122,4 @@ This produces:
 - `src-tauri/target/release/wellbore-survey-tauri.exe` – standalone executable
 - `src-tauri/target/release/bundle/nsis/` – NSIS installer (`.exe`)
 
-The bundled app includes the Go bridge in embedded mode (`WBS_EMBEDDED=1`), so no separate RPC server or bridge process is required. The bridge is started automatically when the app launches.
+The bundled app includes the Go bridge, so nothing else needs to be running. The bridge is started automatically when the app launches.

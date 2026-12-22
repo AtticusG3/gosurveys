@@ -98,9 +98,6 @@ export function loadSettings(): AppSettings {
       staleSignalThresholdMs: Number.isFinite(parsedProjection?.staleSignalThresholdMs)
         ? Number(parsedProjection!.staleSignalThresholdMs)
         : defaultProjectionPolicy.staleSignalThresholdMs,
-      maxRealtimeWindowRows: Number.isFinite(parsedProjection?.maxRealtimeWindowRows)
-        ? Math.max(10, Math.floor(Number(parsedProjection!.maxRealtimeWindowRows)))
-        : defaultProjectionPolicy.maxRealtimeWindowRows,
       trendMinRecentSurveys: Number.isFinite(parsedProjection?.trendMinRecentSurveys)
         ? Math.max(2, Math.floor(Number(parsedProjection!.trendMinRecentSurveys)))
         : defaultProjectionPolicy.trendMinRecentSurveys,

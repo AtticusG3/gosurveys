@@ -105,7 +105,6 @@ export interface DerivationPolicySettings {
 export interface ProjectionPolicySettings {
   maxAdvanceM: number;
   staleSignalThresholdMs: number;
-  maxRealtimeWindowRows: number;
   trendMinRecentSurveys: number;
   trendMaxAziSpanDeg: number;
   inc2dBlendWeight: number;
@@ -163,7 +162,6 @@ export interface WitsMergeSettings {
 
 export interface AppSettings {
   mode: Mode;
-  rpcTarget: string;
   bridgeUrl: string;
   /**
    * Legacy single-BHA bit lead (m). When bhaConfigs has one entry, kept in sync with that entry's bitLeadM for compatibility.
@@ -257,14 +255,6 @@ export interface ComputedRow extends RawRow {
   projectionConfidenceClass: string | null;
   projectionConfidenceScore: number | null;
   projectionSelectionReason: string | null;
-  projFrameUsed?: string | null;
-  projToolfaceUsedDeg?: number | null;
-  projDlsDegPer30m?: number | null;
-  projIncOffsetDeg?: number | null;
-  deltaTvdWellboreM?: number | null;
-  deltaNsWellboreM?: number | null;
-  deltaEwWellboreM?: number | null;
-  deltaVsecWellboreM?: number | null;
   /** Derived rig state from deriveRealtimeSignals (canonical layer). */
   derivedRigState: string | null;
   /** AdvanceMD from deriveRealtimeSignals when valid. */

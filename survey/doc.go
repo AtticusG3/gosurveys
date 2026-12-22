@@ -11,7 +11,7 @@
 //   - Dead reckoning: ROP-based MD steps, PDP-style slide dogleg (TF + DLS/CL) vs rotate build/turn rates,
 //     RPM-threshold auto mode, near-bit inc/TF injection, and slide/rotate segment trend aggregation.
 //   - Multi-method real-time project-ahead (RunProjectionEngine): tangent, trend_n, inc_near_bit_comp_2d,
-//     slide_3d, and pdp_dead_reckon in parallel with confidence scoring and hybrid selection.
+//     and slide_3d all run; the pick is the first in selectionOrder, which the backtest justifies.
 //
 // Angles are radians unless a name includes Deg.
 package survey

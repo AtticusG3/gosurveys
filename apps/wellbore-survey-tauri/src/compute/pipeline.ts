@@ -11,8 +11,7 @@ import {
 } from "./bhaSurvey";
 import { computeMwdBatch, projectAheadBatch, recalcChainFromAnchor, type ProjectAheadContext, type ProjectAheadRealtimeSample } from "./bridgeClient";
 import { defaultProjectionPolicy } from "../settings/defaults";
-import { vsecIncrementM } from "./projectionMath";
-import { degToRad, radToDeg, NANOTESLA_PER_GAUSS } from "./units";
+import { degToRad, radToDeg, NANOTESLA_PER_GAUSS, vsecIncrementM } from "./units";
 
 export interface ProcessResult {
   rows: ComputedRow[];
@@ -84,6 +83,7 @@ const DEPTH_MOVE_M = 0.15;
 const ON_BOTTOM_MARGIN_M = 1.5;
 const OUT_OF_HOLE_DEPTH_M = 3;
 const TORQUE_ON_BOTTOM = 1;
+const SAME_SURVEY_DEPTH_M = 3;
 
 interface ProbeDivergence {
   mdDelta: number;
@@ -214,7 +214,11 @@ function rowToProjectSample(row: ComputedRow): ProjectAheadRealtimeSample {
     id: `rt-${row.rowIndex}`,
     sampleTimeMs: parseRowTimeMs(row.timestamp, row.rowIndex),
     depthBitM: row.md,
-    depthHoleM: row.holeDepthM,
+    // Same offset as row.md (sensor depth), so hole minus bit is still the real distance off bottom.
+    depthHoleM:
+      row.holeDepthM !== null && row.md !== null && row.bitDepthM !== null
+        ? row.holeDepthM - (row.bitDepthM - row.md)
+        : row.holeDepthM,
     incNearBitRawDeg: row.nearBitIncDeg,
     toolfaceRawDeg: row.toolfaceDeg,
     rpm: row.rpm,
@@ -248,6 +252,10 @@ function classifyRigState(row: RawRow, prev: RawRow | null): RigStateDecision {
   const rotating = rpm >= RPM_ROTATING;
   const pumpsOn = pumpsLpm >= PUMP_ON_LPM;
   const ropActive = rop >= ROP_DRILLING_M_PER_HR;
+  // Without pump or torque channels, making hole on bottom is the only evidence of drilling there is.
+  const noFlowOrTorqueData =
+    row.torque === null &&
+    [row.pumpRateTotalLpm, row.pumpRate1Lpm, row.pumpRate2Lpm, row.pumpRate3Lpm].every((v) => v === null);
   const depthDelta = prev?.bitDepthM !== null && prev?.bitDepthM !== undefined && row.bitDepthM !== null
     ? row.bitDepthM - prev.bitDepthM
     : null;
@@ -276,7 +284,7 @@ function classifyRigState(row: RawRow, prev: RawRow | null): RigStateDecision {
     return { state: "OUT_OF_HOLE", subState: "OOH_STANDBY", code: 19, confidence: clamp01(baseConfidence + 0.2), reason: "bit_depth_near_zero" };
   }
 
-  if (onBottom && ropActive && (rotating || pumpsOn || torque >= TORQUE_ON_BOTTOM)) {
+  if (onBottom && ropActive && (rotating || pumpsOn || torque >= TORQUE_ON_BOTTOM || noFlowOrTorqueData)) {
     if (rpm >= RPM_ROTARY_DRILLING) {
       return { state: "DRILLING", subState: "ROTARY_DRILLING", code: 1, confidence: clamp01(baseConfidence + 0.3), reason: "on_bottom_rop_rpm" };
     }
@@ -506,8 +514,14 @@ async function computeSurveysFromPreparedRows(
   }
 
   const candidatesByRow = new Map<number, SurveyCandidate>();
+  // Logs repeat the last survey on every row. Only a change is a new survey, so the last reading is kept
+  // through rows that cannot be surveys; forgetting it re-accepts the old survey at a deeper depth.
   let lastFallbackInc: number | null = null;
   let lastFallbackAzi: number | null = null;
+  // Inclination and azimuth of one survey can arrive rows apart, the second often on a raw-sensor row that is
+  // not itself a fallback survey. The station is made when the first arrives and completed by the second.
+  type Attitude = "incDeg" | "aziDeg";
+  let awaitingOther: { station: SurveyCandidate; field: Attitude } | null = null;
   for (let i = 0; i < out.length; i += 1) {
     const row = out[i];
     if (row.md === null || row.md <= 0) {
@@ -520,9 +534,20 @@ async function computeSurveysFromPreparedRows(
       if (row.skipReason === "no_candidate") {
         row.skipReason = "rig_state_gated";
       }
-      lastFallbackInc = null;
-      lastFallbackAzi = null;
       continue;
+    }
+    if (awaitingOther && row.incDeg !== null && row.aziDeg !== null) {
+      const station: SurveyCandidate = awaitingOther.station;
+      const field: Attitude = awaitingOther.field;
+      const settled: Attitude = field === "incDeg" ? "aziDeg" : "incDeg";
+      if (Math.abs(row.md - station.md) > SAME_SURVEY_DEPTH_M) {
+        awaitingOther = null;
+      } else if (row[settled] === station[settled] && row[field] !== station[field]) {
+        station[field] = row[field]!;
+        lastFallbackInc = row.incDeg;
+        lastFallbackAzi = row.aziDeg;
+        awaitingOther = null;
+      }
     }
     const rawSolved = rawSolvedByIndex.get(i);
     if (rawSolved) {
@@ -535,25 +560,23 @@ async function computeSurveysFromPreparedRows(
         tfDeg: rawSolved.tfDeg,
         source: "raw_mwd"
       });
-      lastFallbackInc = null;
-      lastFallbackAzi = null;
+      lastFallbackInc = row.incDeg ?? lastFallbackInc;
+      lastFallbackAzi = row.aziDeg ?? lastFallbackAzi;
       continue;
     }
     if (enableRawSensorSurveys && rawPresentRows.has(i)) {
       if (row.skipReason === "no_candidate") {
         row.skipReason = "raw_present_no_solution";
       }
-      lastFallbackInc = null;
-      lastFallbackAzi = null;
       continue;
     }
     if (enableFallbackSurveys && row.incDeg !== null && row.aziDeg !== null) {
-      const incChanged = lastFallbackInc === null || Math.abs(row.incDeg - lastFallbackInc) > 0.005;
-      const aziChanged = lastFallbackAzi === null || aziDiffDeg(row.aziDeg, lastFallbackAzi) > 0.005;
+      const incChanged: boolean = lastFallbackInc === null || Math.abs(row.incDeg - lastFallbackInc) > 0.005;
+      const aziChanged: boolean = lastFallbackAzi === null || aziDiffDeg(row.aziDeg, lastFallbackAzi) > 0.005;
       lastFallbackInc = row.incDeg;
       lastFallbackAzi = row.aziDeg;
       if (incChanged || aziChanged) {
-        candidatesByRow.set(i, {
+        const station: SurveyCandidate = {
           rowIdx: i,
           rowIndex: row.rowIndex,
           md: row.md,
@@ -561,7 +584,9 @@ async function computeSurveysFromPreparedRows(
           aziDeg: row.aziDeg,
           tfDeg: row.toolfaceDeg,
           source: "fallback_inc_azi"
-        });
+        };
+        candidatesByRow.set(i, station);
+        awaitingOther = incChanged && aziChanged ? null : { station, field: incChanged ? "aziDeg" : "incDeg" };
       }
     }
   }
@@ -872,13 +897,7 @@ async function computeSurveysFromPreparedRows(
       const { p: projFull, der: derPol, motorBendDeg } = projectionPolicyRuntime(settings, motorBendDegForRow(i));
       const recentFull = recentAcceptedBySidetrack.get(out[i].sidetrackId) ?? [];
       const recentForTrend = recentFull.filter((s) => s.md < base.md).slice(-12);
-      const maxWin = Math.max(1, Math.floor(projFull.maxRealtimeWindowRows ?? 400));
-      const windowTrim = out
-        .slice(Math.max(0, i - maxWin + 1), i + 1)
-        .filter((r) => r.sidetrackId === out[i].sidetrackId);
       const evalMs = parseRowTimeMs(out[i].timestamp, out[i].rowIndex);
-      const latestSample = rowToProjectSample(out[i]);
-      const recentSamples = windowTrim.map(rowToProjectSample);
       const ctx: ProjectAheadContext = {
         base: {
           md: base.md,
@@ -894,7 +913,9 @@ async function computeSurveysFromPreparedRows(
           incDeg: s.incDeg,
           aziDeg: s.aziDeg
         })),
-        realtime: { latest: latestSample, recent: recentSamples },
+        // Only slide_3d reads earlier samples, and the engine does not pick it (see selectionOrder in Go).
+        // Sending 400 of them per row cost over 300 MB per recompute on an 8,300-row log.
+        realtime: { latest: rowToProjectSample(out[i]), recent: [] },
         policy: {
           maxProjectionAdvanceM: projFull.maxAdvanceM,
           maxAllowedSampleGapMs: derPol.maxAllowedSampleGapMs,
@@ -924,16 +945,7 @@ async function computeSurveysFromPreparedRows(
           pumpOnLpm: settings.surveyDepth.pumpOnLpm
         },
         evaluationTimeMs: evalMs,
-        vsaDeg: settings.vsaDeg,
-        pdp: {
-          dlsDegPerCL: 0,
-          mode: 2,
-          nearBitIncRad: 0,
-          nearBitToolfaceHSRad: 0,
-          rpm: out[i].rpm ?? 0,
-          ropMPerHr: out[i].ropMPerHr ?? 0,
-          useMetricMD: true
-        }
+        vsaDeg: settings.vsaDeg
       };
       projJobs.push({ rowIdx: i, base, ctx });
       // Preserve MD chain progression while awaiting batch (same as previous single-pass loop).

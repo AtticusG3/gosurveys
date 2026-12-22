@@ -4,6 +4,8 @@ import { defaultSettings } from "../settings/defaults";
 import type { AppSettings, RawRow } from "../data/types";
 
 vi.mock("../compute/bridgeClient", () => ({
+  projectAheadBatch: vi.fn(async (_settings: unknown, items: unknown[]) =>
+    items.map(() => ({ primary: { methodId: "tangent", state: null, confidence: {} }, alternates: [] }))),
   computeMwdBatch: vi.fn(async () => ({ results: [], errors: [] })),
   recalcChainFromAnchor: vi.fn(async (_settings: unknown, stations: Array<{ md: number; inc: number; azi: number }>, anchor: {
     md: number;
